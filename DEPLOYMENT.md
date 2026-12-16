@@ -28,6 +28,10 @@ Use the existing Supabase project and database.
 
 1. In Render, create a **Blueprint** from the connected repository and select
    the root `render.yaml`.
+   The blueprint uses Render's free web-service plan to avoid unexpected
+   charges. Free services spin down after 15 minutes without traffic; waking
+   them can take about a minute. This is suitable for coursework and testing,
+   not a production-critical service.
 2. Provide the prompted values for `SUPABASE_URL`, `DB_NAME`, `DB_USER`,
    `DB_PASSWORD`, and `DB_HOST`. Use the connection values shown in Supabase;
    the blueprint sets port `5432` and requires TLS (`DB_SSLMODE=require`).
