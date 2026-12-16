@@ -1,0 +1,171 @@
+{% extends "maintenance/base.html" %}
+
+{% block content %}
+    {% if user.is_authenticated %}
+        <section class="dashboard-heading">
+            <p class="eyebrow">YOUR ACCOUNT</p>
+            <h1>Welcome, {{ user.get_username }}</h1>
+            <p class="hero-copy">Keep your vehicles and service history together.</p>
+        </section>
+
+        {% if messages %}
+            <div class="messages" role="status">
+                {% for message in messages %}
+                    <p class="message message-{{ message.tags }}">{{ message }}</p>
+                {% endfor %}
+            </div>
+        {% endif %}
+
+        <section class="dashboard-grid">
+            <div class="panel vehicle-panel">
+                <div class="panel-heading">
+                    <div>
+                        <p class="eyebrow">YOUR GARAGE</p>
+                        <h2>Vehicles</h2>
+                    </div>
+                    <span class="count-badge">{{ vehicles|length }}</span>
+                </div>
+                {% if vehicles %}
+                    <div class="vehicle-list">
+                        {% for vehicle in vehicles %}
+                            <article class="vehicle-card">
+                                <div class="vehicle-heading">
+                                    <div>
+                                        <h3>{{ vehicle.plate }}</h3>
+                                        <p>{{ vehicle.model }}</p>
+                                    </div>
+                                </div>
+                                <h4>Service history</h4>
+                                {% if vehicle.services.all %}
+                                    <div class="table-wrap">
+                                        <table>
+                                            <thead>
+                                                <tr>
+                                                    <th>Date</th>
+                                                    <th>Next service</th>
+                                                    <th>Odometer</th>
+                                                    <th>Cost</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {% for service in vehicle.services.all %}
+                                                    <tr>
+                                                        <td>{{ service.service_date|date:"M j, Y" }}</td>
+                                                        <td>{{ service.next_service_date|date:"M j, Y" }}</td>
+                                                        <td>{{ service.km }} km</td>
+                                                        <td>{{ service.cost|floatformat:2 }}</td>
+                                                    </tr>
+                                                {% endfor %}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                {% else %}
+                                    <p class="muted">No service records yet.</p>
+                                {% endif %}
+                            </article>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <div class="empty-state">
+                        <h3>No vehicles yet</h3>
+                        <p>Add your first vehicle to start building its service history.</p>
+                    </div>
+                {% endif %}
+            </div>
+
+            <div class="forms-column">
+                <section class="panel form-panel">
+                    <p class="eyebrow">ADD TO YOUR GARAGE</p>
+                    <h2>Add a vehicle</h2>
+                    <form method="post" action="{% url 'vehicle-add' %}" class="auth-form">
+                        {% csrf_token %}
+                        {% for field in vehicle_form %}
+                            <div class="form-field">
+                                {{ field.label_tag }}
+                                {{ field }}
+                                {{ field.errors }}
+                            </div>
+                        {% endfor %}
+                        <button class="button form-submit" type="submit">Add vehicle</button>
+                    </form>
+                </section>
+
+                <section class="panel form-panel">
+                    <p class="eyebrow">MAINTENANCE HISTORY</p>
+                    <h2>Add a service record</h2>
+                    <p class="muted">This records maintenance; it does not create an invoice.</p>
+                    {% if vehicles %}
+                        <form method="post" action="{% url 'service-add' %}" class="auth-form">
+                            {% csrf_token %}
+                            {% for field in service_form %}
+                                <div class="form-field">
+                                    {{ field.label_tag }}
+                                    {{ field }}
+                                    {{ field.errors }}
+                                    {% if field.help_text %}
+                                        <div class="help-text">{{ field.help_text }}</div>
+                                    {% endif %}
+                                </div>
+                            {% endfor %}
+                            <button class="button form-submit" type="submit">Save service</button>
+                        </form>
+                    {% else %}
+                        <p class="muted">Add a vehicle first, then you can record its service.</p>
+                    {% endif %}
+                </section>
+            </div>
+        </section>
+
+        <section class="panel invoice-panel">
+            <div class="panel-heading">
+                <div>
+                    <p class="eyebrow">BILLING</p>
+                    <h2>Invoices</h2>
+                </div>
+                <span class="count-badge">{{ invoices|length }}</span>
+            </div>
+            {% if invoices %}
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Invoice</th>
+                                <th>Vehicle</th>
+                                <th>Amount</th>
+                                <th>Status</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for invoice in invoices %}
+                                <tr>
+                                    <td>
+                                        <a href="{% url 'invoice-detail' invoice.pk %}">{{ invoice.reference }}</a>
+                                        <div class="muted">{{ invoice.description }}</div>
+                                    </td>
+                                    <td>{{ invoice.vehicle.plate }} - {{ invoice.vehicle.model }}</td>
+                                    <td>{{ invoice.amount|floatformat:2 }}</td>
+                                    <td><span class="status status-{{ invoice.status }}">{{ invoice.get_status_display }}</span></td>
+                                    <td><a href="{% url 'invoice-detail' invoice.pk %}">View</a></td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <p class="muted billing-note">Online payment is not enabled. Contact the service provider to pay; they will update the invoice status.</p>
+            {% else %}
+                <p class="muted">No invoices have been issued for your vehicles.</p>
+            {% endif %}
+        </section>
+    {% else %}
+        <section class="hero">
+            <p class="eyebrow">VEHICLE MAINTENANCE LOG</p>
+            <h1>Keep your vehicle’s maintenance in one place.</h1>
+            <p class="hero-copy">Create an account or log in to get started.</p>
+            <div class="hero-actions">
+                <a class="button" href="{% url 'register' %}">Create an account</a>
+                <a class="button button-secondary" href="{% url 'login' %}">Log in</a>
+            </div>
+        </section>
+    {% endif %}
+{% endblock %}

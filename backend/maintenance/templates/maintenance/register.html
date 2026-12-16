@@ -1,0 +1,29 @@
+{% extends "maintenance/base.html" %}
+
+{% block title %}Create account | Vehicle Maintenance Log{% endblock %}
+
+{% block content %}
+    <section class="auth-card">
+        <p class="eyebrow">GET STARTED</p>
+        <h1>Create your account</h1>
+        <p class="form-intro">Set up an account to start using your vehicle log.</p>
+        <form method="post" class="auth-form">
+            {% csrf_token %}
+            {{ form.non_field_errors }}
+            {% for field in form %}
+                <div class="form-field">
+                    {{ field.label_tag }}
+                    {{ field }}
+                    {{ field.errors }}
+                    {% if field.help_text %}
+                        <div class="help-text">{{ field.help_text }}</div>
+                    {% endif %}
+                </div>
+            {% endfor %}
+            <button class="button form-submit" type="submit">Create account</button>
+        </form>
+        <p class="form-footer">
+            Already have an account? <a href="{% url 'login' %}">Log in</a>
+        </p>
+    </section>
+{% endblock %}

@@ -1,0 +1,54 @@
+{% extends "maintenance/base.html" %}
+
+{% block title %}{{ invoice.reference }} | Vehicle Maintenance Log{% endblock %}
+
+{% block content %}
+    <section class="invoice-document">
+        <div class="invoice-document-header">
+            <div>
+                <p class="eyebrow">{% if invoice.status == "paid" %}PAYMENT RECEIPT{% else %}INVOICE{% endif %}</p>
+                <h1>{{ invoice.reference }}</h1>
+            </div>
+            <span class="status status-{{ invoice.status }}">{{ invoice.get_status_display }}</span>
+        </div>
+        <dl class="invoice-details">
+            <div>
+                <dt>Vehicle</dt>
+                <dd>{{ invoice.vehicle.plate }} - {{ invoice.vehicle.model }}</dd>
+            </div>
+            <div>
+                <dt>Description</dt>
+                <dd>{{ invoice.description }}</dd>
+            </div>
+            <div>
+                <dt>Issued</dt>
+                <dd>{{ invoice.issued_at|date:"M j, Y" }}</dd>
+            </div>
+            {% if invoice.due_date %}
+                <div>
+                    <dt>Due date</dt>
+                    <dd>{{ invoice.due_date|date:"M j, Y" }}</dd>
+                </div>
+            {% endif %}
+            <div class="invoice-total">
+                <dt>Total</dt>
+                <dd>{{ invoice.amount|floatformat:2 }}</dd>
+            </div>
+            {% if invoice.paid_at %}
+                <div>
+                    <dt>Paid on</dt>
+                    <dd>{{ invoice.paid_at|date:"M j, Y, P" }}</dd>
+                </div>
+            {% endif %}
+        </dl>
+        {% if invoice.status == "pending" %}
+            <p class="muted">Online payment is not enabled. Contact the service provider to pay this invoice.</p>
+        {% else %}
+            <p class="receipt-confirmation">Payment has been confirmed by the service provider. This page is your receipt.</p>
+        {% endif %}
+        <div class="invoice-document-actions">
+            <a class="button button-secondary" href="{% url 'home' %}">Back to dashboard</a>
+            <button class="button" type="button" onclick="window.print()">Print</button>
+        </div>
+    </section>
+{% endblock %}
