@@ -3,12 +3,21 @@
 import { useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import type { AppRole } from "@/lib/roles";
+
 type AuthPanelProps = {
   client: SupabaseClient;
+  authError?: string;
+  onClearAuthError: () => void;
 };
 
-export function AuthPanel({ client }: AuthPanelProps) {
+export function AuthPanel({
+  client,
+  authError = "",
+  onClearAuthError,
+}: AuthPanelProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
+  const [selectedRole, setSelectedRole] = useState<AppRole>("owner");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -20,6 +29,7 @@ export function AuthPanel({ client }: AuthPanelProps) {
     event.preventDefault();
     setBusy(true);
     setError("");
+    onClearAuthError();
     setNotice("");
 
     try {
@@ -40,15 +50,21 @@ export function AuthPanel({ client }: AuthPanelProps) {
           setNotice("Check your email to confirm your new account.");
         }
       } else {
+        window.sessionStorage.setItem(
+          "vehicle-log.expected-login-role",
+          selectedRole,
+        );
         const { error: authError } = await client.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
         if (authError) {
+          window.sessionStorage.removeItem("vehicle-log.expected-login-role");
           throw authError;
         }
       }
     } catch (authError) {
+      window.sessionStorage.removeItem("vehicle-log.expected-login-role");
       setError(
         authError instanceof Error
           ? authError.message
@@ -62,15 +78,16 @@ export function AuthPanel({ client }: AuthPanelProps) {
   return (
     <main className="auth-page">
       <section className="auth-card">
-        <div className="brand-mark" aria-hidden="true">
-          VM
+        <div className="auth-brand">
+          <div className="brand-mark" aria-hidden="true">D</div>
+          <strong>DriveLog</strong>
+          <span>Vehicle Maintenance Log</span>
         </div>
-        <p className="eyebrow">VEHICLE MAINTENANCE LOG</p>
         <h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1>
         <p className="muted">
           {mode === "login"
-            ? "Sign in to manage your garage and maintenance history."
-            : "New accounts receive owner access by default."}
+            ? "Sign in to open your owner garage or assigned mechanic workspace."
+            : "Create an owner account to get started."}
         </p>
 
         <div className="auth-switch" role="tablist" aria-label="Account action">
@@ -83,6 +100,7 @@ export function AuthPanel({ client }: AuthPanelProps) {
               setMode("login");
               setError("");
               setNotice("");
+              onClearAuthError();
             }}
           >
             Sign in
@@ -96,11 +114,46 @@ export function AuthPanel({ client }: AuthPanelProps) {
               setMode("register");
               setError("");
               setNotice("");
+              onClearAuthError();
             }}
           >
             Register
           </button>
         </div>
+
+        {mode === "login" && (
+          <fieldset className="role-choice">
+            <legend>Sign in as</legend>
+            {(
+              [
+                ["owner", "Vehicle Owner", "▰"],
+                ["mechanic", "Mechanic", "⚒"],
+              ] as const
+            ).map(([role, label, icon]) => (
+              <button
+                aria-checked={selectedRole === role}
+                className={`role-choice-card ${selectedRole === role ? "selected" : ""}`}
+                key={role}
+                onClick={() => {
+                  setSelectedRole(role);
+                  setError("");
+                  onClearAuthError();
+                }}
+                role="radio"
+                type="button"
+              >
+                <span aria-hidden="true">{icon}</span>
+                {label}
+              </button>
+            ))}
+            {selectedRole === "mechanic" && (
+              <p className="role-choice-hint">
+                Mechanic access must be activated by an administrator and
+                vehicles must be assigned to your account.
+              </p>
+            )}
+          </fieldset>
+        )}
 
         <form className="form-stack" onSubmit={submit}>
           {mode === "register" && (
@@ -136,20 +189,34 @@ export function AuthPanel({ client }: AuthPanelProps) {
               value={password}
             />
           </label>
-          {error && <p className="alert error" role="alert">{error}</p>}
+          {(error || authError) && (
+            <p className="alert error" role="alert">
+              {error || authError}
+            </p>
+          )}
           {notice && <p className="alert success" role="status">{notice}</p>}
           <button className="button primary wide" disabled={busy} type="submit">
             {busy
               ? "Please wait…"
               : mode === "login"
-                ? "Sign in"
+                ? `Sign in as ${selectedRole}`
                 : "Create account"}
           </button>
         </form>
 
+        {mode === "register" && (
+          <div className="auth-role-note">
+            <strong>Owner and mechanic access</strong>
+            <span>
+              New registrations are owners. Mechanic access must be enabled by
+              an administrator, who also assigns the vehicles the mechanic can
+              see.
+            </span>
+          </div>
+        )}
+
         <p className="auth-footnote">
-          Roles are managed by trusted administrators. Account registration
-          cannot grant mechanic access.
+          Your workspace and available actions are based on your account role.
         </p>
       </section>
     </main>

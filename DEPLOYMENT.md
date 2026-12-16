@@ -57,6 +57,57 @@ Use the existing Supabase project and database.
    Vercel production URL and any intended preview URLs to the Supabase Auth
    URL configuration. Use the exact URLs you deploy.
 
+## Owner and mechanic account flow
+
+The app supports two real account roles; there is no client-side role switch.
+The signed-in account's trusted `app_metadata.user_role` controls its
+workspace. New self-registrations are owners by default. Mechanic role changes
+and vehicle assignments must be made by an administrator.
+
+1. Register and confirm one account for the vehicle owner.
+2. Register and confirm a **separate, dedicated** account for the mechanic.
+   Do not convert an account that already owns vehicles: changing its role to
+   mechanic changes which vehicle records it can access.
+3. In the Supabase SQL Editor, run the following as a trusted database
+   administrator after replacing the two example values. Use the mechanic's
+   Auth user UUID and an existing vehicle ID. This updates trusted role
+   metadata and creates an assignment; it does not change the schema.
+
+   ```sql
+   DO $$
+   DECLARE
+       target_mechanic_id uuid := 'REPLACE_WITH_MECHANIC_AUTH_USER_UUID';
+       target_vehicle_id bigint := 1;
+   BEGIN
+       UPDATE auth.users
+       SET raw_app_meta_data =
+           COALESCE(raw_app_meta_data, '{}'::jsonb)
+           || jsonb_build_object('user_role', 'mechanic')
+       WHERE id = target_mechanic_id;
+
+       IF NOT FOUND THEN
+           RAISE EXCEPTION 'Mechanic Auth user was not found.';
+       END IF;
+
+       INSERT INTO public.mechanic_vehicle_assignments (mechanic_id, vehicle_id)
+       VALUES (target_mechanic_id, target_vehicle_id)
+       ON CONFLICT (mechanic_id, vehicle_id) DO NOTHING;
+   END
+   $$;
+   ```
+
+4. Confirm the vehicle ID exists before running the script. Repeat the
+   assignment insert for each vehicle the mechanic should access; assign only
+   vehicles belonging to the intended owner.
+5. Have the mechanic sign out and sign back in so Supabase issues a token with
+   the updated trusted role. The mechanic dashboard then lists only assigned
+   vehicles and permits service entry/update, but not vehicle changes or
+   service deletion.
+
+Never put a Supabase service-role key in the frontend or expose it in a
+`NEXT_PUBLIC_*` variable. The script above is for the trusted Supabase SQL
+Editor only; it has not been run as part of deployment.
+
 ## Supabase Storage
 
 The current application has no file-upload feature or file fields. Supabase

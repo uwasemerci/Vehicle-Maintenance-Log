@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session } from "@supabase/supabase-js";
 
 import { AuthPanel } from "@/components/AuthPanel";
 import { Dashboard } from "@/components/Dashboard";
@@ -9,21 +9,22 @@ import { getSupabaseClient } from "@/lib/supabase";
 import { resolveRole } from "@/lib/roles";
 
 export default function HomePage() {
-  const [client, setClient] = useState<SupabaseClient | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [setupError, setSetupError] = useState("");
-  const [initializing, setInitializing] = useState(true);
-
-  useEffect(() => {
+  const [setup] = useState(() => {
     try {
-      setClient(getSupabaseClient());
+      return { client: getSupabaseClient(), error: "" };
     } catch (error) {
-      setSetupError(
-        error instanceof Error ? error.message : "Supabase is not configured.",
-      );
-      setInitializing(false);
+      return {
+        client: null,
+        error:
+          error instanceof Error ? error.message : "Supabase is not configured.",
+      };
     }
-  }, []);
+  });
+  const { client } = setup;
+  const [session, setSession] = useState<Session | null>(null);
+  const [setupError, setSetupError] = useState(setup.error);
+  const [loginRoleError, setLoginRoleError] = useState("");
+  const [initializing, setInitializing] = useState(Boolean(client));
 
   useEffect(() => {
     if (!client) {
@@ -45,6 +46,35 @@ export default function HomePage() {
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange((_event, nextSession) => {
+      if (nextSession) {
+        const requestedRole = window.sessionStorage.getItem(
+          "vehicle-log.expected-login-role",
+        );
+        window.sessionStorage.removeItem("vehicle-log.expected-login-role");
+        const actualRole = resolveRole(nextSession.user.app_metadata);
+        if (
+          requestedRole &&
+          (requestedRole === "owner" || requestedRole === "mechanic") &&
+          requestedRole !== actualRole
+        ) {
+          setLoginRoleError(
+            `This account is set up as a ${actualRole ?? "restricted user"}. Choose that account type to sign in.`,
+          );
+          setSession(null);
+          setInitializing(false);
+          window.setTimeout(() => {
+            void client.auth.signOut().then(({ error }) => {
+              if (error) {
+                setLoginRoleError(
+                  "The account type did not match. Sign out from Supabase and try again.",
+                );
+              }
+            });
+          }, 0);
+          return;
+        }
+        setLoginRoleError("");
+      }
       setSession(nextSession);
       setInitializing(false);
     });
@@ -80,7 +110,13 @@ export default function HomePage() {
   }
 
   if (!client || !session) {
-    return client ? <AuthPanel client={client} /> : null;
+    return client ? (
+      <AuthPanel
+        authError={loginRoleError}
+        client={client}
+        onClearAuthError={() => setLoginRoleError("")}
+      />
+    ) : null;
   }
 
   const role = resolveRole(session.user.app_metadata);

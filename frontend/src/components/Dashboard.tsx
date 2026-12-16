@@ -27,9 +27,8 @@ type AnnualCost = {
   total_maintenance_cost: string;
 };
 
-type DashboardTab = "vehicles" | "maintenance" | "analytics";
+type DashboardPage = "overview" | "vehicles" | "detail" | "services" | "analytics";
 type VehicleEditor = "create" | "edit" | null;
-
 type DashboardProps = {
   accessToken: string;
   client: SupabaseClient;
@@ -39,22 +38,81 @@ type DashboardProps = {
 
 const blankVehicleForm = { plate: "", model: "" };
 const blankServiceForm = { service_date: "", km: "", cost: "" };
+const currentYear = new Date().getFullYear();
 
-function displayDate(value: string) {
-  const date = new Date(`${value}T00:00:00`);
+function displayDate(value: string | null) {
+  if (!value) {
+    return "Not scheduled";
+  }
+  const date = new Date(`${value}T12:00:00Z`);
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  return new Intl.DateTimeFormat("en", {
+  return new Intl.DateTimeFormat("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone: "UTC",
   }).format(date);
 }
 
-function money(value: string) {
+function money(value: number | string) {
   const amount = Number(value);
-  return Number.isFinite(amount) ? amount.toFixed(2) : value;
+  return Number.isFinite(amount)
+    ? `RWF ${new Intl.NumberFormat("en-GB", {
+        maximumFractionDigits: 2,
+        minimumFractionDigits: 0,
+      }).format(amount)}`
+    : `RWF ${value}`;
+}
+
+function number(value: number) {
+  return new Intl.NumberFormat("en-GB").format(value);
+}
+
+function vehicleStatus(vehicle: Vehicle, records: ServiceRecord[]) {
+  const latest = records
+    .filter((record) => record.vehicle === vehicle.id)
+    .reduce<ServiceRecord | null>(
+      (current, record) =>
+        !current ||
+        record.service_date > current.service_date ||
+        (record.service_date === current.service_date && record.km > current.km)
+          ? record
+          : current,
+      null,
+    );
+  if (!latest) {
+    return { label: "No history", tone: "neutral", latest: null };
+  }
+  const daysUntil = Math.ceil(
+    (Date.parse(`${latest.next_service_date}T00:00:00Z`) -
+      Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`)) /
+      86_400_000,
+  );
+  if (daysUntil < 0) {
+    return { label: "Overdue", tone: "overdue", latest };
+  }
+  if (daysUntil <= 30) {
+    return { label: "Due soon", tone: "due", latest };
+  }
+  return { label: "Up to date", tone: "good", latest };
+}
+
+function exportCsv(rows: Array<{ vehicle: Vehicle; total: number }>, year: number) {
+  const escape = (value: string | number) =>
+    `"${String(value).replace(/"/g, '""').replace(/^[=+@-]/, "'$&")}"`;
+  const content = [
+    "Vehicle,Plate,Year,Annual maintenance cost (RWF)",
+    ...rows.map(({ vehicle, total }) =>
+      [vehicle.model, vehicle.plate, year, total].map(escape).join(","),
+    ),
+  ].join("\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], { type: "text/csv" }));
+  link.download = `maintenance-costs-${year}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 export function Dashboard({
@@ -64,123 +122,178 @@ export function Dashboard({
   userEmail,
 }: DashboardProps) {
   const isOwner = role === "owner";
-  const [tab, setTab] = useState<DashboardTab>("vehicles");
+  const [page, setPage] = useState<DashboardPage>("overview");
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(
-    null,
-  );
-  const [services, setServices] = useState<ServiceRecord[]>([]);
+  const [servicesByVehicle, setServicesByVehicle] = useState<
+    Record<number, ServiceRecord[]>
+  >({});
+  const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(null);
   const [vehicleLoading, setVehicleLoading] = useState(true);
-  const [serviceLoading, setServiceLoading] = useState(false);
+  const [serviceHistoryLoading, setServiceHistoryLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [serviceFilter, setServiceFilter] = useState("all");
+  const [year, setYear] = useState(currentYear);
   const [vehicleEditor, setVehicleEditor] = useState<VehicleEditor>(null);
   const [vehicleForm, setVehicleForm] = useState(blankVehicleForm);
   const [editingServiceId, setEditingServiceId] = useState<number | null>(null);
+  const [serviceVehicleId, setServiceVehicleId] = useState<number | null>(null);
   const [serviceForm, setServiceForm] = useState(blankServiceForm);
-  const [year, setYear] = useState(String(new Date().getFullYear()));
   const [annualCost, setAnnualCost] = useState<AnnualCost | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
 
-  const selectedVehicle = useMemo(
-    () => vehicles.find((vehicle) => vehicle.id === selectedVehicleId) ?? null,
-    [selectedVehicleId, vehicles],
+  const services = useMemo(
+    () => Object.values(servicesByVehicle).flat(),
+    [servicesByVehicle],
+  );
+  const selectedVehicle =
+    vehicles.find((vehicle) => vehicle.id === selectedVehicleId) ?? null;
+  const latestServices = useMemo(
+    () =>
+      [...services].sort(
+        (left, right) =>
+          right.service_date.localeCompare(left.service_date) ||
+          right.km - left.km ||
+          right.id - left.id,
+      ),
+    [services],
+  );
+  const costsByVehicle = useMemo(
+    () =>
+      vehicles
+        .map((vehicle) => ({
+          vehicle,
+          total: services
+            .filter(
+              (record) =>
+                record.vehicle === vehicle.id &&
+                record.service_date.startsWith(String(year)),
+            )
+            .reduce((sum, record) => sum + Number(record.cost), 0),
+        }))
+        .sort((left, right) => right.total - left.total),
+    [services, vehicles, year],
+  );
+  const yearTotal = costsByVehicle.reduce((sum, row) => sum + row.total, 0);
+  const attentionVehicles = vehicles.filter((vehicle) =>
+    ["Overdue", "Due soon"].includes(vehicleStatus(vehicle, services).label),
   );
 
   useEffect(() => {
     let active = true;
-    setVehicleLoading(true);
-    setError("");
 
-    backendFetch<Vehicle[]>("vehicles/", accessToken)
-      .then((result) => {
+    async function loadWorkspace() {
+      try {
+        const result = await backendFetch<Vehicle[]>("vehicles/", accessToken);
         if (!active) {
           return;
         }
         setVehicles(result);
-        setSelectedVehicleId((current) => {
-          if (current && result.some((vehicle) => vehicle.id === current)) {
-            return current;
-          }
-          return result[0]?.id ?? null;
-        });
-      })
-      .catch((requestError: unknown) => {
+        setServicesByVehicle(
+          Object.fromEntries(result.map((vehicle) => [vehicle.id, []])),
+        );
+        setSelectedVehicleId((current) =>
+          current && result.some((vehicle) => vehicle.id === current)
+            ? current
+            : result[0]?.id ?? null,
+        );
+        setServiceVehicleId((current) =>
+          current && result.some((vehicle) => vehicle.id === current)
+            ? current
+            : result[0]?.id ?? null,
+        );
+        setVehicleLoading(false);
+        if (result.length === 0) {
+          setServiceHistoryLoading(false);
+          return;
+        }
+
+        await Promise.all(
+          result.map(async (vehicle) => {
+            try {
+              const history = await backendFetch<ServiceRecord[]>(
+                `vehicles/${vehicle.id}/services/`,
+                accessToken,
+              );
+              if (active) {
+                setServicesByVehicle((current) => ({
+                  ...current,
+                  [vehicle.id]: history,
+                }));
+              }
+            } catch (requestError) {
+              if (active) {
+                const message =
+                  requestError instanceof Error
+                    ? requestError.message
+                    : "Maintenance history could not be loaded.";
+                setError((current) =>
+                  current || `${vehicle.plate}: ${message}`,
+                );
+              }
+            }
+          }),
+        );
+      } catch (requestError) {
         if (active) {
           setError(
             requestError instanceof Error
               ? requestError.message
-              : "Vehicles could not be loaded.",
+              : "Workspace data could not be loaded.",
           );
+          setServiceHistoryLoading(false);
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) {
           setVehicleLoading(false);
+          setServiceHistoryLoading(false);
         }
-      });
+      }
+    }
 
+    void loadWorkspace();
     return () => {
       active = false;
     };
   }, [accessToken]);
 
-  useEffect(() => {
-    if (selectedVehicleId === null) {
-      setServices([]);
-      return;
-    }
-
-    let active = true;
-    setServiceLoading(true);
-    backendFetch<ServiceRecord[]>(
-      `vehicles/${selectedVehicleId}/services/`,
-      accessToken,
-    )
-      .then((result) => {
-        if (active) {
-          setServices(result);
-        }
-      })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setError(
-            requestError instanceof Error
-              ? requestError.message
-              : "Maintenance history could not be loaded.",
-          );
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setServiceLoading(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [accessToken, selectedVehicleId]);
-
-  function startVehicleCreate() {
+  function navigate(nextPage: DashboardPage) {
+    setPage(nextPage);
     setError("");
     setNotice("");
+    if (nextPage !== "detail") {
+      setVehicleEditor(null);
+    }
+  }
+
+  function openVehicle(vehicleId: number) {
+    setSelectedVehicleId(vehicleId);
+    setPage("detail");
+    setVehicleEditor(null);
+    setError("");
+    setNotice("");
+  }
+
+  function startVehicleCreate() {
     setVehicleForm(blankVehicleForm);
     setVehicleEditor("create");
+    setError("");
+    setNotice("");
   }
 
   function startVehicleEdit() {
     if (!selectedVehicle) {
       return;
     }
-    setError("");
-    setNotice("");
     setVehicleForm({
       plate: selectedVehicle.plate,
       model: selectedVehicle.model,
     });
     setVehicleEditor("edit");
+    setError("");
+    setNotice("");
   }
 
   async function saveVehicle(event: FormEvent<HTMLFormElement>) {
@@ -189,7 +302,6 @@ export function Dashboard({
       setError("Only owners can register or edit vehicles.");
       return;
     }
-
     setBusy(true);
     setError("");
     setNotice("");
@@ -201,19 +313,20 @@ export function Dashboard({
           { method: "PATCH", body: vehicleForm },
         );
         setVehicles((current) =>
-          current.map((vehicle) =>
-            vehicle.id === updated.id ? updated : vehicle,
-          ),
+          current.map((vehicle) => (vehicle.id === updated.id ? updated : vehicle)),
         );
         setNotice("Vehicle details updated.");
       } else {
-        const created = await backendFetch<Vehicle>(
-          "vehicles/",
-          accessToken,
-          { method: "POST", body: vehicleForm },
+        const created = await backendFetch<Vehicle>("vehicles/", accessToken, {
+          method: "POST",
+          body: vehicleForm,
+        });
+        setVehicles((current) =>
+          [...current, created].sort((a, b) => a.model.localeCompare(b.model)),
         );
-        setVehicles((current) => [...current, created]);
+        setServicesByVehicle((current) => ({ ...current, [created.id]: [] }));
         setSelectedVehicleId(created.id);
+        setServiceVehicleId(created.id);
         setNotice("Vehicle registered.");
       }
       setVehicleEditor(null);
@@ -235,22 +348,25 @@ export function Dashboard({
     if (!window.confirm(`Delete vehicle ${selectedVehicle.plate}?`)) {
       return;
     }
-
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await backendFetch<void>(
-        `vehicles/${selectedVehicle.id}/`,
-        accessToken,
-        { method: "DELETE" },
-      );
+      await backendFetch<void>(`vehicles/${selectedVehicle.id}/`, accessToken, {
+        method: "DELETE",
+      });
       const remaining = vehicles.filter(
         (vehicle) => vehicle.id !== selectedVehicle.id,
       );
       setVehicles(remaining);
+      setServicesByVehicle((current) => {
+        const next = { ...current };
+        delete next[selectedVehicle.id];
+        return next;
+      });
       setSelectedVehicleId(remaining[0]?.id ?? null);
-      setServices([]);
+      setServiceVehicleId(remaining[0]?.id ?? null);
+      setPage("vehicles");
       setNotice("Vehicle deleted.");
     } catch (requestError) {
       setError(
@@ -263,41 +379,40 @@ export function Dashboard({
     }
   }
 
-  function startServiceCreate() {
+  function startServiceCreate(vehicleId = selectedVehicleId) {
+    setServiceForm(blankServiceForm);
+    setEditingServiceId(null);
+    setServiceVehicleId(vehicleId ?? vehicles[0]?.id ?? null);
     setError("");
     setNotice("");
-    setEditingServiceId(null);
-    setServiceForm(blankServiceForm);
+    navigate("services");
   }
 
   function startServiceEdit(service: ServiceRecord) {
-    setError("");
-    setNotice("");
-    setEditingServiceId(service.id);
     setServiceForm({
       service_date: service.service_date,
       km: String(service.km),
       cost: service.cost,
     });
+    setEditingServiceId(service.id);
+    setServiceVehicleId(service.vehicle);
+    setError("");
+    setNotice("");
+    navigate("services");
   }
 
   async function reloadServices(vehicleId: number) {
-    setServiceLoading(true);
-    try {
-      const result = await backendFetch<ServiceRecord[]>(
-        `vehicles/${vehicleId}/services/`,
-        accessToken,
-      );
-      setServices(result);
-    } finally {
-      setServiceLoading(false);
-    }
+    const result = await backendFetch<ServiceRecord[]>(
+      `vehicles/${vehicleId}/services/`,
+      accessToken,
+    );
+    setServicesByVehicle((current) => ({ ...current, [vehicleId]: result }));
   }
 
   async function saveService(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedVehicle) {
-      setError("Select an assigned vehicle first.");
+    if (serviceVehicleId === null) {
+      setError("Select an available vehicle first.");
       return;
     }
     if (
@@ -328,15 +443,15 @@ export function Dashboard({
         setNotice("Maintenance record updated.");
       } else {
         await backendFetch<ServiceRecord>(
-          `vehicles/${selectedVehicle.id}/services/`,
+          `vehicles/${serviceVehicleId}/services/`,
           accessToken,
           { method: "POST", body: payload },
         );
         setNotice("Maintenance record added.");
       }
+      await reloadServices(serviceVehicleId);
       setEditingServiceId(null);
       setServiceForm(blankServiceForm);
-      await reloadServices(selectedVehicle.id);
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -356,7 +471,6 @@ export function Dashboard({
     if (!window.confirm("Delete this maintenance record?")) {
       return;
     }
-
     setBusy(true);
     setError("");
     setNotice("");
@@ -364,11 +478,10 @@ export function Dashboard({
       await backendFetch<void>(`services/${service.id}/`, accessToken, {
         method: "DELETE",
       });
-      setServices((current) =>
-        current.filter((record) => record.id !== service.id),
-      );
+      await reloadServices(service.vehicle);
       if (editingServiceId === service.id) {
-        startServiceCreate();
+        setEditingServiceId(null);
+        setServiceForm(blankServiceForm);
       }
       setNotice("Maintenance record deleted.");
     } catch (requestError) {
@@ -385,20 +498,15 @@ export function Dashboard({
   async function loadAnnualCost(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedVehicle) {
-      setError("Select a vehicle to view its annual costs.");
+      setError("Select a vehicle to verify its annual costs.");
       return;
     }
-    if (!/^\d{1,4}$/.test(year) || Number(year) < 1) {
-      setError("Enter a year from 1 through 9999.");
-      return;
-    }
-
     setAnalyticsLoading(true);
     setError("");
     setAnnualCost(null);
     try {
       const result = await backendFetch<AnnualCost>(
-        `vehicles/${selectedVehicle.id}/maintenance-costs/?year=${encodeURIComponent(year)}`,
+        `vehicles/${selectedVehicle.id}/maintenance-costs/?year=${year}`,
         accessToken,
       );
       setAnnualCost(result);
@@ -421,156 +529,305 @@ export function Dashboard({
     }
   }
 
-  const menu =
-    role === "owner"
-      ? [
-          { id: "vehicles" as const, label: "My garage" },
-          { id: "maintenance" as const, label: "Maintenance" },
-          { id: "analytics" as const, label: "Cost analytics" },
-        ]
-      : [
-          { id: "vehicles" as const, label: "Assigned vehicles" },
-          { id: "maintenance" as const, label: "Work history" },
-          { id: "analytics" as const, label: "Cost analytics" },
-        ];
+  const vehicleRows = vehicles
+    .filter((vehicle) =>
+      `${vehicle.plate} ${vehicle.model}`.toLowerCase().includes(search.toLowerCase()),
+    )
+    .sort((left, right) => left.model.localeCompare(right.model));
+  const serviceRows = latestServices.filter((service) => {
+    const vehicle = vehicles.find((item) => item.id === service.vehicle);
+    return (
+      (serviceFilter === "all" || service.vehicle === Number(serviceFilter)) &&
+      vehicle !== undefined
+    );
+  });
+  const pageTitle =
+    page === "overview"
+      ? "Maintenance overview"
+      : page === "vehicles"
+        ? isOwner
+          ? "My vehicles"
+          : "Assigned vehicles"
+        : page === "detail"
+          ? selectedVehicle?.model ?? "Vehicle details"
+          : page === "services"
+            ? "Maintenance services"
+            : "Cost analytics";
+  const pageDescription =
+    page === "overview"
+      ? isOwner
+        ? "Welcome back. Here is what is happening across your garage."
+        : "Review assigned vehicles and their latest maintenance."
+      : page === "vehicles"
+        ? "Search, review and manage vehicle information."
+        : page === "detail"
+          ? selectedVehicle?.plate ?? "Vehicle details"
+          : page === "services"
+            ? "Review service records, mileage and upcoming maintenance."
+            : "Explore annual maintenance costs across your vehicles.";
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">VM</div>
+    <div className="dashboard-shell">
+      <aside className="dashboard-sidebar">
+        <div className="drive-brand">
+          <div className="drive-brand-mark" aria-hidden="true">D</div>
           <div>
-            <strong>MotorLog</strong>
-            <span>Maintenance workspace</span>
+            <strong>DriveLog</strong>
+            <small>VEHICLE MAINTENANCE</small>
           </div>
         </div>
-
-        <div className="account-block">
-          <span className="role-pill">{role}</span>
-          <p title={userEmail}>{userEmail || "Signed-in account"}</p>
-        </div>
-
-        <nav className="main-nav" aria-label={`${role} dashboard`}>
-          {menu.map((item) => (
+        <p className="sidebar-section-label">Workspace</p>
+        <nav className="dashboard-nav" aria-label="Main navigation">
+          {(
+            [
+              ["overview", "Overview", "▦"],
+              ["vehicles", isOwner ? "My vehicles" : "Assigned vehicles", "▤"],
+              ["services", isOwner ? "Service history" : "Log & review services", "◷"],
+              ["analytics", "Cost analytics", "▥"],
+            ] as const
+          ).map(([id, label, icon]) => (
             <button
-              aria-current={tab === item.id ? "page" : undefined}
-              className={`nav-item ${tab === item.id ? "active" : ""}`}
-              key={item.id}
-              onClick={() => {
-                setTab(item.id);
-                setError("");
-                setNotice("");
-              }}
+              className={`dashboard-nav-item ${page === id || (id === "vehicles" && page === "detail") ? "active" : ""}`}
+              key={id}
+              onClick={() => navigate(id)}
               type="button"
             >
-              <span className="nav-dot" aria-hidden="true" />
-              {item.label}
+              <span aria-hidden="true">{icon}</span>
+              {label}
             </button>
           ))}
         </nav>
-
-        <div className="sidebar-bottom">
-          <p className="sidebar-hint">
+        <div className="dashboard-sidebar-bottom">
+          <small>
+            Vehicle Maintenance Log
+            <br />
             {isOwner
-              ? "Your vehicles and service records stay scoped to your account."
-              : "Only vehicles assigned to your mechanic account are available."}
-          </p>
-          <button className="button sidebar-signout" onClick={signOut} type="button">
-            Sign out
+              ? "Your garage and service records."
+              : "Only vehicles assigned to you."}
+          </small>
+          <button onClick={signOut} type="button">
+            ↪ <span>Sign out</span>
           </button>
         </div>
       </aside>
 
-      <main className="main-content">
-        <header className="topbar">
-          <div>
-            <p className="eyebrow">{role === "owner" ? "OWNER SPACE" : "MECHANIC SPACE"}</p>
-            <h1>
-              {tab === "vehicles"
-                ? role === "owner"
-                  ? "Your garage"
-                  : "Assigned vehicles"
-                : tab === "maintenance"
-                  ? "Maintenance history"
-                  : "Annual cost analytics"}
-            </h1>
-          </div>
-          <div className="connection-indicator">
-            <span aria-hidden="true" />
-            API-connected workspace
+      <main className="dashboard-main">
+        <header className="dashboard-topbar">
+          <p className="dashboard-crumb">
+            Workspace <span>/</span> <strong>{pageTitle}</strong>
+          </p>
+          <div className="dashboard-profile">
+            <span className="role-tag">{role}</span>
+            <span className="profile-avatar" aria-hidden="true">
+              {(userEmail.split("@")[0] || role).slice(0, 2).toUpperCase()}
+            </span>
+            <span className="profile-copy">
+              <strong>{userEmail || "Signed-in user"}</strong>
+              <small>{isOwner ? "Vehicle owner" : "Assigned mechanic"}</small>
+            </span>
           </div>
         </header>
 
-        <div className="content-area">
+        <div className="dashboard-content">
           {error && (
-            <div className="alert error page-alert" role="alert">
+            <div className="alert error dashboard-alert" role="alert">
               <span>{error}</span>
-              <button onClick={() => setError("")} type="button" aria-label="Dismiss error">
+              <button
+                aria-label="Dismiss error"
+                onClick={() => setError("")}
+                type="button"
+              >
                 ×
               </button>
             </div>
           )}
-          {notice && <p className="alert success page-alert" role="status">{notice}</p>}
+          {notice && (
+            <p className="alert success dashboard-alert" role="status">
+              {notice}
+            </p>
+          )}
 
-          {tab === "vehicles" && (
-            <section className="vehicle-layout">
-              <div className="panel vehicle-list-panel">
-                <div className="panel-heading">
-                  <div>
-                    <p className="eyebrow">{role === "owner" ? "GARAGE" : "WORK QUEUE"}</p>
-                    <h2>{role === "owner" ? "Vehicles" : "Assigned to you"}</h2>
+          <div className="dashboard-heading">
+            <div>
+              <p className="eyebrow">{role === "owner" ? "OWNER WORKSPACE" : "MECHANIC WORKSPACE"}</p>
+              <h1>{pageTitle}</h1>
+              <p>{pageDescription}</p>
+            </div>
+            <div className="dashboard-heading-actions">
+              {isOwner && page === "vehicles" && (
+                <button className="drive-button primary" onClick={startVehicleCreate} type="button">
+                  + Add vehicle
+                </button>
+              )}
+              {page === "overview" && vehicles.length > 0 && (
+                <button
+                  className="drive-button primary"
+                  onClick={() => startServiceCreate()}
+                  type="button"
+                >
+                  + Log service
+                </button>
+              )}
+              {page === "services" && vehicles.length > 0 && (
+                <button
+                  className="drive-button primary"
+                  onClick={() => startServiceCreate()}
+                  type="button"
+                >
+                  + Log service
+                </button>
+              )}
+            </div>
+          </div>
+
+          {vehicleLoading ? (
+            <LoadingState label="Loading your live workspace…" />
+          ) : (
+            <>
+              {page === "overview" && (
+                <section className="dashboard-page-stack">
+                  <div className="live-data-note">
+                    <span aria-hidden="true">●</span>
+                    Connected to your account · Live vehicle and service records
                   </div>
-                  {isOwner && (
-                    <button className="button primary" onClick={startVehicleCreate} type="button">
-                      Add vehicle
-                    </button>
-                  )}
-                </div>
-                {vehicleLoading ? (
-                  <LoadingState label="Loading vehicles…" />
-                ) : vehicles.length === 0 ? (
-                  <EmptyState
-                    title={isOwner ? "Your garage is empty" : "No vehicles assigned"}
-                    description={
-                      isOwner
-                        ? "Register a vehicle to start tracking maintenance."
-                        : "Ask an administrator to assign vehicles to your mechanic account."
+                  <div className="summary-grid">
+                    <MetricCard
+                      label={isOwner ? "Registered vehicles" : "Assigned vehicles"}
+                      value={number(vehicles.length)}
+                      note="Vehicles in your workspace"
+                      icon="▰"
+                    />
+                    <MetricCard
+                      label="Services logged"
+                      value={serviceHistoryLoading ? "…" : number(services.length)}
+                      note={serviceHistoryLoading ? "Loading records" : "Recorded maintenance"}
+                      icon="◷"
+                    />
+                    <MetricCard
+                      label="Maintenance cost"
+                      value={serviceHistoryLoading ? "Loading…" : money(yearTotal)}
+                      note={serviceHistoryLoading ? "Calculating from live records" : `Recorded in ${year}`}
+                      icon="↗"
+                    />
+                    <MetricCard
+                      label="Attention needed"
+                      value={serviceHistoryLoading ? "…" : number(attentionVehicles.length)}
+                      note={serviceHistoryLoading ? "Checking reminders" : "Overdue or due within 30 days"}
+                      icon="!"
+                    />
+                  </div>
+
+                  <div className="overview-split">
+                    <section className="drive-panel">
+                      <PanelHeading
+                        title="Annual maintenance costs"
+                        subtitle={`Cost per vehicle · ${year} · RWF`}
+                        action={
+                          <button
+                            className="drive-button compact"
+                            onClick={() => navigate("analytics")}
+                            type="button"
+                          >
+                            View report
+                          </button>
+                        }
+                      />
+                      <div className="panel-content">
+                        {serviceHistoryLoading ? (
+                          <LoadingState label="Calculating costs…" />
+                        ) : (
+                          <CostChart rows={costsByVehicle} />
+                        )}
+                      </div>
+                    </section>
+                    <section className="drive-panel">
+                      <PanelHeading
+                        title="Service reminders"
+                        subtitle="Based on a six-month service interval"
+                      />
+                      <div className="panel-content reminder-list">
+                        {serviceHistoryLoading ? (
+                          <LoadingState label="Checking service dates…" />
+                        ) : attentionVehicles.length ? (
+                          attentionVehicles
+                            .map((vehicle) => ({
+                              vehicle,
+                              status: vehicleStatus(vehicle, services),
+                            }))
+                            .sort(
+                              (left, right) =>
+                                (left.status.latest?.next_service_date ?? "9999").localeCompare(
+                                  right.status.latest?.next_service_date ?? "9999",
+                                ),
+                            )
+                            .map(({ vehicle, status }) => (
+                              <button
+                                className="reminder-row"
+                                key={vehicle.id}
+                                onClick={() => openVehicle(vehicle.id)}
+                                type="button"
+                              >
+                                <span>
+                                  <strong>{vehicle.model}</strong>
+                                  <small>
+                                    {vehicle.plate} · {displayDate(status.latest?.next_service_date ?? null)}
+                                  </small>
+                                </span>
+                                <StatusBadge label={status.label} tone={status.tone} />
+                              </button>
+                            ))
+                        ) : (
+                          <EmptyState
+                            title="All clear"
+                            description="No vehicles are currently due for service."
+                          />
+                        )}
+                      </div>
+                    </section>
+                  </div>
+
+                  <section className="drive-panel">
+                    <PanelHeading
+                      title={isOwner ? "My vehicles" : "Assigned vehicles"}
+                      subtitle="Vehicle maintenance at a glance"
+                      action={
+                        <button
+                          className="drive-button compact"
+                          onClick={() => navigate("vehicles")}
+                          type="button"
+                        >
+                          View all
+                        </button>
+                      }
+                    />
+                    <VehicleTable
+                      vehicles={vehicles.slice(0, 5)}
+                      services={services}
+                      historyLoading={serviceHistoryLoading}
+                      onOpen={openVehicle}
+                    />
+                  </section>
+                </section>
+              )}
+
+              {page === "vehicles" && (
+                <section className="drive-panel">
+                  <PanelHeading
+                    title={
+                      vehicleEditor === "create"
+                        ? "Register vehicle"
+                        : vehicleEditor === "edit"
+                          ? "Edit vehicle"
+                          : "Vehicle directory"
+                    }
+                    subtitle={
+                      vehicleEditor
+                        ? "Enter the vehicle registration details."
+                        : "Search and open a vehicle profile"
                     }
                   />
-                ) : (
-                  <div className="vehicle-list">
-                    {vehicles.map((vehicle) => (
-                      <button
-                        className={`vehicle-row ${selectedVehicleId === vehicle.id ? "selected" : ""}`}
-                        key={vehicle.id}
-                        onClick={() => {
-                          setSelectedVehicleId(vehicle.id);
-                          setVehicleEditor(null);
-                          setError("");
-                          setNotice("");
-                        }}
-                        type="button"
-                      >
-                        <span className="vehicle-avatar" aria-hidden="true">
-                          {vehicle.plate.slice(0, 2).toUpperCase()}
-                        </span>
-                        <span className="vehicle-row-copy">
-                          <strong>{vehicle.plate}</strong>
-                          <small>{vehicle.model}</small>
-                        </span>
-                        <span className="row-chevron" aria-hidden="true">›</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="panel vehicle-detail-panel">
-                {vehicleEditor ? (
-                  <div>
-                    <p className="eyebrow">{vehicleEditor === "create" ? "NEW VEHICLE" : "VEHICLE DETAILS"}</p>
-                    <h2>{vehicleEditor === "create" ? "Register a vehicle" : "Edit vehicle"}</h2>
-                    <form className="form-stack" onSubmit={saveVehicle}>
+                  {vehicleEditor ? (
+                    <form className="drive-form editor-form" onSubmit={saveVehicle}>
                       <label>
                         Plate number
                         <input
@@ -600,12 +857,12 @@ export function Dashboard({
                           value={vehicleForm.model}
                         />
                       </label>
-                      <div className="form-actions">
-                        <button className="button primary" disabled={busy} type="submit">
+                      <div className="form-buttons">
+                        <button className="drive-button primary" disabled={busy} type="submit">
                           {busy ? "Saving…" : "Save vehicle"}
                         </button>
                         <button
-                          className="button secondary"
+                          className="drive-button"
                           onClick={() => setVehicleEditor(null)}
                           type="button"
                         >
@@ -613,273 +870,363 @@ export function Dashboard({
                         </button>
                       </div>
                     </form>
-                  </div>
-                ) : selectedVehicle ? (
-                  <>
-                    <div className="vehicle-detail-header">
-                      <div className="vehicle-avatar large" aria-hidden="true">
-                        {selectedVehicle.plate.slice(0, 2).toUpperCase()}
+                  ) : (
+                    <>
+                      <div className="table-toolbar">
+                        <input
+                          aria-label="Search vehicles"
+                          className="drive-input search-input"
+                          onChange={(event) => setSearch(event.target.value)}
+                          placeholder="Search by plate or model"
+                          value={search}
+                        />
                       </div>
-                      <div>
-                        <p className="eyebrow">VEHICLE PROFILE</p>
-                        <h2>{selectedVehicle.plate}</h2>
-                        <p className="muted">{selectedVehicle.model}</p>
-                      </div>
-                    </div>
-                    <div className="detail-grid">
-                      <div className="detail-tile">
-                        <span>Vehicle ID</span>
-                        <strong>#{selectedVehicle.id}</strong>
-                      </div>
-                      <div className="detail-tile">
-                        <span>Service records</span>
-                        <strong>{services.length}</strong>
-                      </div>
-                    </div>
-                    <div className="panel-actions">
-                      <button
-                        className="button secondary"
-                        onClick={() => setTab("maintenance")}
-                        type="button"
-                      >
-                        View maintenance
-                      </button>
-                      {isOwner && (
-                        <>
-                          <button className="button secondary" onClick={startVehicleEdit} type="button">
-                            Edit vehicle
+                      <VehicleTable
+                        vehicles={vehicleRows}
+                        services={services}
+                        historyLoading={serviceHistoryLoading}
+                        onOpen={openVehicle}
+                        emptyTitle={isOwner ? "No vehicles yet" : "No vehicles assigned"}
+                        emptyDescription={
+                          isOwner
+                            ? "Add a vehicle to begin tracking maintenance."
+                            : "Ask an administrator to assign vehicles to your account."
+                        }
+                      />
+                    </>
+                  )}
+                </section>
+              )}
+
+              {page === "detail" && (
+                <section className="dashboard-page-stack">
+                  {!selectedVehicle ? (
+                    <EmptyState
+                      title="Vehicle not found"
+                      description="Choose a vehicle from your available vehicles."
+                    />
+                  ) : vehicleEditor ? (
+                    <section className="drive-panel editor-panel">
+                      <PanelHeading
+                        title={vehicleEditor === "create" ? "Register vehicle" : "Edit vehicle"}
+                        subtitle="Vehicle details"
+                      />
+                      <form className="drive-form" onSubmit={saveVehicle}>
+                        <label>
+                          Plate number
+                          <input
+                            autoComplete="off"
+                            maxLength={20}
+                            onChange={(event) =>
+                              setVehicleForm((current) => ({
+                                ...current,
+                                plate: event.target.value,
+                              }))
+                            }
+                            required
+                            value={vehicleForm.plate}
+                          />
+                        </label>
+                        <label>
+                          Make and model
+                          <input
+                            maxLength={100}
+                            onChange={(event) =>
+                              setVehicleForm((current) => ({
+                                ...current,
+                                model: event.target.value,
+                              }))
+                            }
+                            required
+                            value={vehicleForm.model}
+                          />
+                        </label>
+                        <div className="form-buttons">
+                          <button className="drive-button primary" disabled={busy} type="submit">
+                            {busy ? "Saving…" : "Save vehicle"}
                           </button>
                           <button
-                            className="button danger-outline"
-                            disabled={busy}
-                            onClick={deleteVehicle}
+                            className="drive-button"
+                            onClick={() => setVehicleEditor(null)}
                             type="button"
                           >
-                            Delete
+                            Cancel
                           </button>
-                        </>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <EmptyState
-                    title="Select a vehicle"
-                    description="Choose a vehicle from the list to view its details."
-                  />
-                )}
-              </div>
-            </section>
-          )}
+                        </div>
+                      </form>
+                    </section>
+                  ) : (
+                    <VehicleDetail
+                      vehicle={selectedVehicle}
+                      services={services}
+                      historyLoading={serviceHistoryLoading}
+                      isOwner={isOwner}
+                      busy={busy}
+                      onBack={() => navigate("vehicles")}
+                      onEdit={startVehicleEdit}
+                      onDelete={deleteVehicle}
+                      onLogService={() => startServiceCreate(selectedVehicle.id)}
+                      onEditService={startServiceEdit}
+                      onDeleteService={deleteService}
+                    />
+                  )}
+                </section>
+              )}
 
-          {tab === "maintenance" && (
-            <section className="maintenance-layout">
-              <div className="panel service-form-panel">
-                <div className="panel-heading">
-                  <div>
-                    <p className="eyebrow">{editingServiceId ? "EDIT RECORD" : "SERVICE ENTRY"}</p>
-                    <h2>{editingServiceId ? "Update service" : "Record maintenance"}</h2>
-                  </div>
-                </div>
-                {!selectedVehicle ? (
-                  <EmptyState
-                    title="Choose a vehicle first"
-                    description="Select an assigned vehicle from the vehicle menu before recording service."
-                  />
-                ) : (
-                  <>
-                    <p className="selected-vehicle-label">
-                      For <strong>{selectedVehicle.plate}</strong> · {selectedVehicle.model}
-                    </p>
-                    <form className="form-stack" onSubmit={saveService}>
-                      <label>
-                        Service date
-                        <input
-                          onChange={(event) =>
-                            setServiceForm((current) => ({
-                              ...current,
-                              service_date: event.target.value,
-                            }))
-                          }
-                          required
-                          type="date"
-                          value={serviceForm.service_date}
-                        />
-                      </label>
-                      <label>
-                        Odometer (km)
-                        <input
-                          min="0"
-                          onChange={(event) =>
-                            setServiceForm((current) => ({
-                              ...current,
-                              km: event.target.value,
-                            }))
-                          }
-                          required
-                          step="1"
-                          type="number"
-                          value={serviceForm.km}
-                        />
-                      </label>
-                      <label>
-                        Maintenance cost
-                        <input
-                          min="0"
-                          onChange={(event) =>
-                            setServiceForm((current) => ({
-                              ...current,
-                              cost: event.target.value,
-                            }))
-                          }
-                          required
-                          step="0.01"
-                          type="number"
-                          value={serviceForm.cost}
-                        />
-                      </label>
-                      <div className="form-actions">
-                        <button className="button primary" disabled={busy} type="submit">
-                          {busy
-                            ? "Saving…"
-                            : editingServiceId
-                              ? "Update record"
-                              : "Add service"}
-                        </button>
-                        {editingServiceId !== null && (
-                          <button
-                            className="button secondary"
-                            onClick={startServiceCreate}
-                            type="button"
+              {page === "services" && (
+                <section className="dashboard-page-stack">
+                  <section className="drive-panel editor-panel">
+                    <PanelHeading
+                      title={editingServiceId ? "Update service record" : "Log maintenance"}
+                      subtitle={
+                        editingServiceId
+                          ? "Edit the selected maintenance entry."
+                          : "Record mileage and service cost."
+                      }
+                    />
+                    {vehicles.length === 0 ? (
+                      <EmptyState
+                        title="No vehicle available"
+                        description="Register or get assigned a vehicle before recording service."
+                      />
+                    ) : (
+                      <form className="drive-form service-form" onSubmit={saveService}>
+                        <label>
+                          Vehicle
+                          <select
+                            disabled={editingServiceId !== null}
+                            onChange={(event) => setServiceVehicleId(Number(event.target.value))}
+                            required
+                            value={serviceVehicleId ?? ""}
                           >
-                            Cancel edit
-                          </button>
-                        )}
-                      </div>
-                    </form>
-                  </>
-                )}
-              </div>
-
-              <div className="panel timeline-panel">
-                <div className="panel-heading">
-                  <div>
-                    <p className="eyebrow">VEHICLE LOG</p>
-                    <h2>Maintenance timeline</h2>
-                  </div>
-                  {selectedVehicle && <span className="count-pill">{services.length} records</span>}
-                </div>
-                {!selectedVehicle ? (
-                  <EmptyState title="No vehicle selected" description="Select a vehicle to view its maintenance history." />
-                ) : serviceLoading ? (
-                  <LoadingState label="Loading maintenance history…" />
-                ) : services.length === 0 ? (
-                  <EmptyState
-                    title="No maintenance recorded"
-                    description="Add the first service record to build this vehicle’s timeline."
-                  />
-                ) : (
-                  <div className="timeline">
-                    {services.map((service) => (
-                      <article className="timeline-item" key={service.id}>
-                        <span className="timeline-marker" aria-hidden="true" />
-                        <div className="timeline-card">
-                          <div className="timeline-topline">
-                            <div>
-                              <p className="timeline-date">{displayDate(service.service_date)}</p>
-                              <h3>{service.km.toLocaleString()} km</h3>
-                            </div>
-                            <span className="cost-chip">{money(service.cost)}</span>
-                          </div>
-                          <p className="next-date">
-                            Next service <strong>{displayDate(service.next_service_date)}</strong>
+                            {vehicles.map((vehicle) => (
+                              <option key={vehicle.id} value={vehicle.id}>
+                                {vehicle.model} · {vehicle.plate}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Service date
+                          <input
+                            onChange={(event) =>
+                              setServiceForm((current) => ({
+                                ...current,
+                                service_date: event.target.value,
+                              }))
+                            }
+                            required
+                            type="date"
+                            value={serviceForm.service_date}
+                          />
+                        </label>
+                        <label>
+                          Odometer (km)
+                          <input
+                            min="0"
+                            onChange={(event) =>
+                              setServiceForm((current) => ({
+                                ...current,
+                                km: event.target.value,
+                              }))
+                            }
+                            required
+                            step="1"
+                            type="number"
+                            value={serviceForm.km}
+                          />
+                        </label>
+                        <label>
+                          Service cost (RWF)
+                          <input
+                            min="0"
+                            onChange={(event) =>
+                              setServiceForm((current) => ({
+                                ...current,
+                                cost: event.target.value,
+                              }))
+                            }
+                            required
+                            step="0.01"
+                            type="number"
+                            value={serviceForm.cost}
+                          />
+                        </label>
+                        <div className="service-form-bottom">
+                          <p>
+                            Next service date is calculated automatically from the
+                            six-month interval.
                           </p>
-                          <div className="timeline-actions">
-                            <button
-                              className="text-button"
-                              onClick={() => startServiceEdit(service)}
-                              type="button"
-                            >
-                              Edit record
+                          <div className="form-buttons">
+                            <button className="drive-button primary" disabled={busy} type="submit">
+                              {busy ? "Saving…" : editingServiceId ? "Save changes" : "Save service"}
                             </button>
-                            {isOwner && (
+                            {editingServiceId !== null && (
                               <button
-                                className="text-button destructive"
-                                disabled={busy}
-                                onClick={() => deleteService(service)}
+                                className="drive-button"
+                                onClick={() => {
+                                  setEditingServiceId(null);
+                                  setServiceForm(blankServiceForm);
+                                }}
                                 type="button"
                               >
-                                Delete
+                                Cancel edit
                               </button>
                             )}
                           </div>
                         </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
+                      </form>
+                    )}
+                  </section>
 
-          {tab === "analytics" && (
-            <section className="analytics-layout">
-              <div className="panel analytics-controls">
-                <p className="eyebrow">COST REPORT</p>
-                <h2>Annual maintenance costs</h2>
-                {!selectedVehicle ? (
-                  <EmptyState
-                    title="No vehicle available"
-                    description="Select or register a vehicle before requesting its annual cost total."
-                  />
-                ) : (
-                  <>
-                    <p className="muted">
-                      Calculate the recorded service costs for {selectedVehicle.plate}.
-                    </p>
-                    <form className="analytics-form" onSubmit={loadAnnualCost}>
-                      <label>
-                        Year
-                        <input
-                          inputMode="numeric"
-                          max="9999"
-                          min="1"
-                          onChange={(event) => setYear(event.target.value)}
-                          required
-                          type="number"
-                          value={year}
-                        />
-                      </label>
-                      <button className="button primary" disabled={analyticsLoading} type="submit">
-                        {analyticsLoading ? "Calculating…" : "Calculate total"}
-                      </button>
-                    </form>
-                  </>
-                )}
-              </div>
-
-              <div className="panel analytics-result">
-                {analyticsLoading ? (
-                  <LoadingState label="Calculating annual costs…" />
-                ) : annualCost ? (
-                  <>
-                    <p className="eyebrow">{annualCost.year} ANNUAL TOTAL</p>
-                    <p className="metric-value">{money(annualCost.total_maintenance_cost)}</p>
-                    <p className="muted">
-                      Total maintenance cost for {selectedVehicle?.plate ?? "this vehicle"}.
-                    </p>
-                    <div className="metric-footer">
-                      <span>Vehicle</span>
-                      <strong>{selectedVehicle?.plate ?? `#${annualCost.vehicle_id}`}</strong>
+                  <section className="drive-panel">
+                    <PanelHeading
+                      title="Service history"
+                      subtitle="Maintenance records from your live account"
+                    />
+                    <div className="table-toolbar">
+                      <select
+                        aria-label="Filter services by vehicle"
+                        className="drive-input"
+                        onChange={(event) => setServiceFilter(event.target.value)}
+                        value={serviceFilter}
+                      >
+                        <option value="all">All vehicles</option>
+                        {vehicles.map((vehicle) => (
+                          <option key={vehicle.id} value={vehicle.id}>
+                            {vehicle.model} · {vehicle.plate}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  </>
-                ) : (
-                  <EmptyState
-                    title="No report yet"
-                    description="Choose a year and calculate the annual maintenance total."
-                  />
-                )}
-              </div>
-            </section>
+                    <ServiceTable
+                      rows={serviceRows}
+                      vehicles={vehicles}
+                      historyLoading={serviceHistoryLoading}
+                      isOwner={isOwner}
+                      busy={busy}
+                      onEdit={startServiceEdit}
+                      onDelete={deleteService}
+                    />
+                  </section>
+                </section>
+              )}
+
+              {page === "analytics" && (
+                <section className="dashboard-page-stack">
+                  <section className="drive-panel">
+                    <PanelHeading
+                      title="Annual maintenance costs"
+                      subtitle="Totals grouped by vehicle and service year"
+                      action={
+                        <button
+                          className="drive-button"
+                          onClick={() => exportCsv(costsByVehicle, year)}
+                          type="button"
+                        >
+                          Export CSV
+                        </button>
+                      }
+                    />
+                    <div className="table-toolbar analytics-toolbar">
+                      <label>
+                        Reporting year
+                        <select
+                          className="drive-input"
+                          onChange={(event) => {
+                            setYear(Number(event.target.value));
+                            setAnnualCost(null);
+                          }}
+                          value={year}
+                        >
+                          {[currentYear, currentYear - 1, currentYear - 2].map((item) => (
+                            <option key={item} value={item}>
+                              {item}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <form className="verify-total-form" onSubmit={loadAnnualCost}>
+                        <label>
+                          Verify vehicle total with API
+                          <select
+                            className="drive-input"
+                            onChange={(event) => {
+                              setSelectedVehicleId(Number(event.target.value));
+                              setAnnualCost(null);
+                            }}
+                            required
+                            value={selectedVehicleId ?? ""}
+                          >
+                            {vehicles.map((vehicle) => (
+                              <option key={vehicle.id} value={vehicle.id}>
+                                {vehicle.model} · {vehicle.plate}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          className="drive-button"
+                          disabled={analyticsLoading || !selectedVehicle}
+                          type="submit"
+                        >
+                          {analyticsLoading ? "Checking…" : "Check total"}
+                        </button>
+                      </form>
+                    </div>
+                    <div className="summary-grid analytics-summary">
+                      <MetricCard
+                        label="Total maintenance cost"
+                        value={money(yearTotal)}
+                        note={`Selected year · ${year}`}
+                        icon="↗"
+                      />
+                      <MetricCard
+                        label="Services recorded"
+                        value={number(
+                          services.filter((service) =>
+                            service.service_date.startsWith(String(year)),
+                          ).length,
+                        )}
+                        note={`Selected year · ${year}`}
+                        icon="◷"
+                      />
+                      <MetricCard
+                        label="Average service cost"
+                        value={money(
+                          services.filter((service) =>
+                            service.service_date.startsWith(String(year)),
+                          ).length
+                            ? yearTotal /
+                                services.filter((service) =>
+                                  service.service_date.startsWith(String(year)),
+                                ).length
+                            : 0,
+                        )}
+                        note="Per recorded service"
+                        icon="▥"
+                      />
+                    </div>
+                    {annualCost && (
+                      <p className="api-verification" role="status">
+                        API verified {selectedVehicle?.plate}:{" "}
+                        <strong>{money(annualCost.total_maintenance_cost)}</strong>
+                      </p>
+                    )}
+                    <div className="panel-content analytics-chart">
+                      <CostChart rows={costsByVehicle} />
+                    </div>
+                  </section>
+                  <section className="drive-panel">
+                    <PanelHeading
+                      title="Annual cost breakdown"
+                      subtitle={`RWF · ${year}`}
+                    />
+                    <CostTable rows={costsByVehicle} />
+                  </section>
+                </section>
+              )}
+            </>
           )}
         </div>
       </main>
@@ -887,13 +1234,393 @@ export function Dashboard({
   );
 }
 
-function LoadingState({ label }: { label: string }) {
+function PanelHeading({
+  title,
+  subtitle,
+  action,
+}: {
+  title: string;
+  subtitle?: string;
+  action?: React.ReactNode;
+}) {
   return (
-    <div className="inline-state" aria-live="polite">
-      <span className="spinner small" />
-      <span>{label}</span>
+    <div className="drive-panel-heading">
+      <div>
+        <h2>{title}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+      {action}
     </div>
   );
+}
+
+function MetricCard({
+  label,
+  value,
+  note,
+  icon,
+}: {
+  label: string;
+  value: string;
+  note: string;
+  icon: string;
+}) {
+  return (
+    <article className="drive-metric">
+      <div className="drive-metric-top">
+        <span>{label}</span>
+        <span className="drive-metric-icon" aria-hidden="true">{icon}</span>
+      </div>
+      <strong>{value}</strong>
+      <small>{note}</small>
+    </article>
+  );
+}
+
+function CostChart({
+  rows,
+}: {
+  rows: Array<{ vehicle: Vehicle; total: number }>;
+}) {
+  const max = Math.max(1, ...rows.map((row) => row.total));
+  if (rows.length === 0) {
+    return (
+      <EmptyState
+        title="No vehicles yet"
+        description="Register or get assigned a vehicle to see the cost overview."
+      />
+    );
+  }
+  return (
+    <div className="drive-chart">
+      {rows.map(({ vehicle, total }) => (
+        <div className="drive-bar-row" key={vehicle.id}>
+          <span title={`${vehicle.model} · ${vehicle.plate}`}>{vehicle.model}</span>
+          <div className="drive-bar-track">
+            <div
+              className="drive-bar-fill"
+              style={{ width: `${(total / max) * 100}%` }}
+            />
+          </div>
+          <strong>{number(total)}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function VehicleTable({
+  vehicles,
+  services,
+  historyLoading = false,
+  onOpen,
+  emptyTitle = "No vehicles found",
+  emptyDescription = "Try another search or add a vehicle.",
+}: {
+  vehicles: Vehicle[];
+  services: ServiceRecord[];
+  historyLoading?: boolean;
+  onOpen: (vehicleId: number) => void;
+  emptyTitle?: string;
+  emptyDescription?: string;
+}) {
+  if (vehicles.length === 0) {
+    return <EmptyState title={emptyTitle} description={emptyDescription} />;
+  }
+  return (
+    <div className="drive-table-scroll">
+      <table className="drive-table">
+        <thead>
+          <tr>
+            <th>Vehicle / plate</th>
+            <th>Latest mileage</th>
+            <th>Next service</th>
+            <th>Status</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {vehicles.map((vehicle) => {
+            const status = vehicleStatus(vehicle, services);
+            return (
+              <tr key={vehicle.id}>
+                <td>
+                  <span className="drive-vehicle-name">
+                    <span className="drive-vehicle-icon" aria-hidden="true">▰</span>
+                    <span>
+                      <strong>{vehicle.model}</strong>
+                      <small>{vehicle.plate}</small>
+                    </span>
+                  </span>
+                </td>
+                <td>
+                  {status.latest
+                    ? `${number(status.latest.km)} km`
+                    : historyLoading
+                      ? "Loading…"
+                      : "—"}
+                </td>
+                <td>
+                  {status.latest
+                    ? displayDate(status.latest.next_service_date)
+                    : historyLoading
+                      ? "Loading…"
+                      : "Not scheduled"}
+                </td>
+                <td>
+                  <StatusBadge
+                    label={historyLoading && !status.latest ? "Loading" : status.label}
+                    tone={status.tone}
+                  />
+                </td>
+                <td>
+                  <button
+                    className="drive-link"
+                    onClick={() => onOpen(vehicle.id)}
+                    type="button"
+                  >
+                    View details ›
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ServiceTable({
+  rows,
+  vehicles,
+  historyLoading,
+  isOwner,
+  busy,
+  onEdit,
+  onDelete,
+}: {
+  rows: ServiceRecord[];
+  vehicles: Vehicle[];
+  historyLoading: boolean;
+  isOwner: boolean;
+  busy: boolean;
+  onEdit: (service: ServiceRecord) => void;
+  onDelete: (service: ServiceRecord) => void;
+}) {
+  if (rows.length === 0) {
+    if (historyLoading) {
+      return <LoadingState label="Loading maintenance history…" />;
+    }
+    return (
+      <EmptyState
+        title="No services found"
+        description="Choose another vehicle or log a maintenance service."
+      />
+    );
+  }
+  return (
+    <div className="drive-table-scroll">
+      <table className="drive-table">
+        <thead>
+          <tr>
+            <th>Vehicle</th>
+            <th>Service date</th>
+            <th>Mileage</th>
+            <th>Cost (RWF)</th>
+            <th>Next service</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((service) => {
+            const vehicle = vehicles.find((item) => item.id === service.vehicle);
+            return (
+              <tr key={service.id}>
+                <td>
+                  <strong>{vehicle?.model ?? "Vehicle"}</strong>
+                  <small>{vehicle?.plate ?? `#${service.vehicle}`}</small>
+                </td>
+                <td>{displayDate(service.service_date)}</td>
+                <td>{number(service.km)} km</td>
+                <td>{money(service.cost)}</td>
+                <td>{displayDate(service.next_service_date)}</td>
+                <td>
+                  <div className="drive-table-actions">
+                    <button className="drive-link" onClick={() => onEdit(service)} type="button">
+                      Edit
+                    </button>
+                    {isOwner && (
+                      <button
+                        className="drive-link destructive"
+                        disabled={busy}
+                        onClick={() => onDelete(service)}
+                        type="button"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function VehicleDetail({
+  vehicle,
+  services,
+  historyLoading,
+  isOwner,
+  busy,
+  onBack,
+  onEdit,
+  onDelete,
+  onLogService,
+  onEditService,
+  onDeleteService,
+}: {
+  vehicle: Vehicle;
+  services: ServiceRecord[];
+  historyLoading: boolean;
+  isOwner: boolean;
+  busy: boolean;
+  onBack: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onLogService: () => void;
+  onEditService: (service: ServiceRecord) => void;
+  onDeleteService: (service: ServiceRecord) => void;
+}) {
+  const records = services
+    .filter((service) => service.vehicle === vehicle.id)
+    .sort(
+      (left, right) =>
+        right.service_date.localeCompare(left.service_date) ||
+        right.km - left.km,
+    );
+  const status = vehicleStatus(vehicle, services);
+  const statusLabel =
+    historyLoading && !status.latest ? "Loading" : status.label;
+  const total = records.reduce((sum, service) => sum + Number(service.cost), 0);
+  return (
+    <>
+      <button className="drive-link back-link" onClick={onBack} type="button">
+        ‹ Back to vehicles
+      </button>
+      <section className="drive-panel vehicle-detail-card">
+        <div className="detail-heading">
+          <span className="drive-vehicle-icon large" aria-hidden="true">▰</span>
+          <div>
+            <p className="eyebrow">VEHICLE PROFILE</p>
+            <h2>{vehicle.model}</h2>
+            <p>{vehicle.plate} · <StatusBadge label={statusLabel} tone={status.tone} /></p>
+          </div>
+          <div className="detail-actions">
+            <button className="drive-button primary" onClick={onLogService} type="button">
+              + Log service
+            </button>
+            {isOwner && (
+              <>
+                <button className="drive-button" onClick={onEdit} type="button">Edit vehicle</button>
+                <button
+                  className="drive-button danger"
+                  disabled={busy}
+                  onClick={onDelete}
+                  type="button"
+                >
+                  Delete vehicle
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="detail-metrics">
+          <MetricCard
+            label="Current mileage"
+            value={
+              status.latest
+                ? `${number(status.latest.km)} km`
+                : historyLoading
+                  ? "Loading…"
+                  : "—"
+            }
+            note="Latest recorded mileage"
+            icon="▰"
+          />
+          <MetricCard
+            label="Next service"
+            value={
+              status.latest
+                ? displayDate(status.latest.next_service_date)
+                : historyLoading
+                  ? "Loading…"
+                  : "Not scheduled"
+            }
+            note="Six calendar months after service"
+            icon="◷"
+          />
+          <MetricCard
+            label="Total maintenance"
+            value={money(total)}
+            note="All recorded service costs"
+            icon="↗"
+          />
+        </div>
+      </section>
+      <section className="drive-panel">
+        <PanelHeading
+          title="Service timeline"
+          subtitle="Most recent maintenance first"
+        />
+        {historyLoading && records.length === 0 ? (
+          <LoadingState label="Loading vehicle history…" />
+        ) : records.length === 0 ? (
+          <EmptyState
+            title="No service history"
+            description="Log the first maintenance service for this vehicle."
+          />
+        ) : (
+          <div className="drive-timeline">
+            {records.map((service) => (
+              <article className="drive-timeline-event" key={service.id}>
+                <small>{displayDate(service.service_date)}</small>
+                <h3>Maintenance service</h3>
+                <div className="timeline-values">
+                  <span>Mileage: <strong>{number(service.km)} km</strong></span>
+                  <span>Cost: <strong>{money(service.cost)}</strong></span>
+                  <span>Next: <strong>{displayDate(service.next_service_date)}</strong></span>
+                </div>
+                <div className="drive-table-actions">
+                  <button className="drive-link" onClick={() => onEditService(service)} type="button">
+                    Edit record
+                  </button>
+                  {isOwner && (
+                    <button
+                      className="drive-link destructive"
+                      disabled={busy}
+                      onClick={() => onDeleteService(service)}
+                      type="button"
+                    >
+                      Delete
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
+function StatusBadge({ label, tone }: { label: string; tone: string }) {
+  return <span className={`drive-status ${tone}`}>{label}</span>;
 }
 
 function EmptyState({
@@ -904,10 +1631,46 @@ function EmptyState({
   description: string;
 }) {
   return (
-    <div className="empty-state">
-      <span className="empty-icon" aria-hidden="true">○</span>
-      <h3>{title}</h3>
-      <p>{description}</p>
+    <div className="drive-empty">
+      <strong>{title}</strong>
+      <span>{description}</span>
+    </div>
+  );
+}
+
+function CostTable({
+  rows,
+}: {
+  rows: Array<{ vehicle: Vehicle; total: number }>;
+}) {
+  if (rows.length === 0) {
+    return <EmptyState title="No vehicles" description="No costs to report." />;
+  }
+  return (
+    <div className="drive-table-scroll">
+      <table className="drive-table">
+        <thead>
+          <tr><th>Vehicle</th><th>Plate</th><th>Annual cost (RWF)</th></tr>
+        </thead>
+        <tbody>
+          {rows.map(({ vehicle, total }) => (
+            <tr key={vehicle.id}>
+              <td>{vehicle.model}</td>
+              <td>{vehicle.plate}</td>
+              <td>{number(total)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function LoadingState({ label }: { label: string }) {
+  return (
+    <div className="drive-loading" aria-live="polite">
+      <span className="drive-spinner" />
+      {label}
     </div>
   );
 }
