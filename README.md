@@ -1,4 +1,4 @@
-# Vehicle Maintenance Log
+# Vehicle-Maintenance-Log
 
 ## Project assumptions
 
@@ -30,3 +30,8 @@ trusted administrator. The approved table definition is recorded in
 
 The annual maintenance-cost endpoint requires a `year` parameter from 1
 through 9999.
+
+## Deployment
+
+Deployment guidance for Vercel, Render, and Supabase is in
+[`DEPLOYMENT.md`](./DEPLOYMENT.md).
