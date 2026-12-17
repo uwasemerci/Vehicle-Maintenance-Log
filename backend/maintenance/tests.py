@@ -4,7 +4,8 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connection
-from django.test import SimpleTestCase, TransactionTestCase
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.urls import path
 from rest_framework.test import APIClient, APITestCase
 
 from .authentication import SupabaseUser
@@ -17,12 +18,37 @@ from .models import (
 )
 
 
+def _raise_unhandled_test_error(request):
+    raise RuntimeError("test-only server exception")
+
+
+urlpatterns = [path("api/vehicles/", _raise_unhandled_test_error)]
+
+
 class HomeRedirectTests(SimpleTestCase):
     def test_homepage_offers_account_creation_and_login(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'href="/accounts/register/"')
         self.assertContains(response, 'href="/accounts/login/"')
+
+
+@override_settings(DEBUG=False, ROOT_URLCONF="maintenance.tests")
+class ProductionErrorLoggingTests(SimpleTestCase):
+    def test_unhandled_api_error_is_logged_but_not_returned_to_client(self):
+        self.client.raise_request_exception = False
+
+        with self.assertLogs("django.request", level="ERROR") as captured:
+            response = self.client.get("/api/vehicles/")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(any(record.exc_info for record in captured.records))
+        self.assertNotContains(response, "Traceback", status_code=500)
+        self.assertNotContains(
+            response,
+            "test-only server exception",
+            status_code=500,
+        )
 
 
 class AuthenticationAPITests(APITestCase):
