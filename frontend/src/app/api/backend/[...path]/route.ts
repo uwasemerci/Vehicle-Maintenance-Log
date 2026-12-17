@@ -42,7 +42,7 @@ async function forward(request: Request, context: RouteContext) {
   backendBase.search = "";
   const requestUrl = new URL(request.url);
   const target = new URL(
-    `${path.map(encodeURIComponent).join("/")}${requestUrl.search}`,
+    `${path.map(encodeURIComponent).join("/")}/${requestUrl.search}`,
     backendBase,
   );
   const headers = new Headers({
