@@ -30,10 +30,16 @@ async function forward(request: Request, context: RouteContext) {
   if (
     !["http:", "https:"].includes(backendBase.protocol) ||
     backendBase.username ||
-    backendBase.password
+    backendBase.password ||
+    (process.env.NODE_ENV === "production" && backendBase.protocol !== "https:")
   ) {
     return Response.json(
-      { detail: "The Django API URL is not configured correctly." },
+      {
+        detail:
+          process.env.NODE_ENV === "production"
+            ? "The Django API URL must use HTTPS in production."
+            : "The Django API URL is not configured correctly.",
+      },
       { status: 500 },
     );
   }

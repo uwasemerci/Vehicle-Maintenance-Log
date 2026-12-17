@@ -3,8 +3,32 @@ export type ApiRequestOptions = {
   body?: unknown;
 };
 
+const RENDER_STARTUP_RETRIES = 20;
+const RENDER_STARTUP_RETRY_DELAY_MS = 3000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isRenderStartupResponse(
+  status: number,
+  contentType: string | null,
+  responseText: string,
+): boolean {
+  return (
+    status === 503 &&
+    contentType?.toLowerCase().includes("text/html") === true &&
+    responseText.toLowerCase().includes("application loading")
+  );
+}
+
+function responsePreview(responseText: string): string {
+  const marker = responseText.toLowerCase().indexOf("application loading");
+  const preview =
+    marker >= 0
+      ? responseText.slice(Math.max(0, marker - 100), marker + 300)
+      : responseText.slice(0, 400);
+  return preview.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function errorMessage(payload: unknown): string | undefined {
@@ -46,19 +70,50 @@ export async function backendFetch<T>(
     body = JSON.stringify(options.body);
   }
 
-  const response = await fetch(`/api/backend/${path}`, {
-    method,
-    headers,
-    body,
-    cache: "no-store",
-  });
-  const responseText = await response.text();
+  const apiPath = path.replace(/\/+(?=\?|$)/g, "");
+  let response: Response;
+  let responseText: string;
+  let startupRetries = 0;
+  while (true) {
+    response = await fetch(`/api/backend/${apiPath}`, {
+      method,
+      headers,
+      body,
+      cache: "no-store",
+    });
+    responseText = await response.text();
+    if (
+      !isRenderStartupResponse(
+        response.status,
+        response.headers.get("content-type"),
+        responseText,
+      ) ||
+      startupRetries >= RENDER_STARTUP_RETRIES
+    ) {
+      break;
+    }
+
+    startupRetries += 1;
+    await new Promise((resolve) =>
+      setTimeout(resolve, RENDER_STARTUP_RETRY_DELAY_MS),
+    );
+  }
+
   let payload: unknown = null;
   if (responseText) {
     try {
       payload = JSON.parse(responseText);
     } catch {
-      throw new Error("The backend returned an invalid response.");
+      const contentType = response.headers.get("content-type");
+      const bodyPreview = responsePreview(responseText);
+      throw new Error(
+        [
+          `The backend returned a non-JSON response (HTTP ${response.status}`,
+          contentType ? `, ${contentType}` : "",
+          ").",
+          bodyPreview ? ` Response body: ${bodyPreview}` : "",
+        ].join(""),
+      );
     }
   }
 

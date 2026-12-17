@@ -54,9 +54,13 @@ Use the existing Supabase project and database.
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: the Supabase publishable key.
    - `DJANGO_API_URL`: the Render HTTPS URL followed by `/api`, for example
      `https://your-service.onrender.com/api`.
+     Production requires HTTPS; an HTTP URL is rejected by the API proxy.
 3. Deploy, then test sign-in and the vehicle/service API from the Vercel URL.
    Requests go through the Next.js server-side proxy, so the browser does not
    call Render directly.
+   The free Render service may sleep between requests. DriveLog retries only
+   Render's recognizable `503 Application loading` startup response for up to
+   one minute; other API errors are reported without retrying.
 4. If using Supabase Auth email confirmation or OAuth redirects, add the
    Vercel production URL and any intended preview URLs to the Supabase Auth
    URL configuration. Use the exact URLs you deploy.

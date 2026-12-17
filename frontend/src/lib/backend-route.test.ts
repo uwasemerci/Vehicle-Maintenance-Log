@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { POST } from "../app/api/backend/[...path]/route.ts";
+import { GET, POST } from "../app/api/backend/[...path]/route.ts";
 
 test("forwards slashless Next.js API paths to slash-terminated Django routes", async () => {
   const originalFetch = globalThis.fetch;
@@ -39,6 +39,42 @@ test("forwards slashless Next.js API paths to slash-terminated Django routes", a
     assert.equal(response.status, 201);
   } finally {
     globalThis.fetch = originalFetch;
+    if (originalApiUrl === undefined) {
+      delete process.env.DJANGO_API_URL;
+    } else {
+      process.env.DJANGO_API_URL = originalApiUrl;
+    }
+  }
+});
+
+test("rejects HTTP Django API URLs in production", async () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalApiUrl = process.env.DJANGO_API_URL;
+  Reflect.set(process.env, "NODE_ENV", "production");
+  process.env.DJANGO_API_URL = "http://api.example.test/api";
+
+  try {
+    const request = new Request(
+      "https://app.example.test/api/backend/vehicles",
+      {
+        method: "GET",
+        headers: { Authorization: "Bearer test-token" },
+      },
+    );
+    const response = await GET(request, {
+      params: Promise.resolve({ path: ["vehicles"] }),
+    });
+
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), {
+      detail: "The Django API URL must use HTTPS in production.",
+    });
+  } finally {
+    if (originalNodeEnv === undefined) {
+      Reflect.deleteProperty(process.env, "NODE_ENV");
+    } else {
+      Reflect.set(process.env, "NODE_ENV", originalNodeEnv);
+    }
     if (originalApiUrl === undefined) {
       delete process.env.DJANGO_API_URL;
     } else {
