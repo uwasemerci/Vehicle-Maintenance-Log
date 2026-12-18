@@ -6,6 +6,7 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile
     dockerContext: .
+    dockerCommand: sh start.sh
     healthCheckPath: /api/
     autoDeploy: true
     envVars:
