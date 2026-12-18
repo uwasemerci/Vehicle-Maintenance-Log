@@ -23,7 +23,6 @@ export default function HomePage() {
   const { client } = setup;
   const [session, setSession] = useState<Session | null>(null);
   const [setupError, setSetupError] = useState(setup.error);
-  const [loginRoleError, setLoginRoleError] = useState("");
   const [initializing, setInitializing] = useState(Boolean(client));
 
   useEffect(() => {
@@ -46,37 +45,6 @@ export default function HomePage() {
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange((_event, nextSession) => {
-      if (nextSession) {
-        const requestedRole = window.sessionStorage.getItem(
-          "vehicle-log.expected-login-role",
-        );
-        window.sessionStorage.removeItem("vehicle-log.expected-login-role");
-        const actualRole = resolveRole(nextSession.user.app_metadata);
-        if (
-          requestedRole &&
-          (requestedRole === "owner" ||
-            requestedRole === "mechanic" ||
-            requestedRole === "admin") &&
-          requestedRole !== actualRole
-        ) {
-          setLoginRoleError(
-            `This account is set up as a ${actualRole ?? "restricted user"}. Choose that account type to sign in.`,
-          );
-          setSession(null);
-          setInitializing(false);
-          window.setTimeout(() => {
-            void client.auth.signOut().then(({ error }) => {
-              if (error) {
-                setLoginRoleError(
-                  "The account type did not match. Sign out from Supabase and try again.",
-                );
-              }
-            });
-          }, 0);
-          return;
-        }
-        setLoginRoleError("");
-      }
       setSession(nextSession);
       setInitializing(false);
     });
@@ -113,11 +81,7 @@ export default function HomePage() {
 
   if (!client || !session) {
     return client ? (
-      <AuthPanel
-        authError={loginRoleError}
-        client={client}
-        onClearAuthError={() => setLoginRoleError("")}
-      />
+      <AuthPanel client={client} />
     ) : null;
   }
 

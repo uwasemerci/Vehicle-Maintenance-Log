@@ -3,21 +3,12 @@
 import { useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import type { AppRole } from "@/lib/roles";
-
 type AuthPanelProps = {
   client: SupabaseClient;
-  authError?: string;
-  onClearAuthError: () => void;
 };
 
-export function AuthPanel({
-  client,
-  authError = "",
-  onClearAuthError,
-}: AuthPanelProps) {
+export function AuthPanel({ client }: AuthPanelProps) {
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [selectedRole, setSelectedRole] = useState<AppRole>("owner");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -29,7 +20,6 @@ export function AuthPanel({
     event.preventDefault();
     setBusy(true);
     setError("");
-    onClearAuthError();
     setNotice("");
 
     try {
@@ -50,21 +40,15 @@ export function AuthPanel({
           setNotice("Check your email to confirm your new account.");
         }
       } else {
-        window.sessionStorage.setItem(
-          "vehicle-log.expected-login-role",
-          selectedRole,
-        );
         const { error: authError } = await client.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
         if (authError) {
-          window.sessionStorage.removeItem("vehicle-log.expected-login-role");
           throw authError;
         }
       }
     } catch (authError) {
-      window.sessionStorage.removeItem("vehicle-log.expected-login-role");
       setError(
         authError instanceof Error
           ? authError.message
@@ -86,7 +70,7 @@ export function AuthPanel({
         <h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1>
         <p className="muted">
           {mode === "login"
-            ? "Sign in to open your owner, mechanic, or platform-admin workspace."
+            ? "Sign in to open your workspace."
             : "Create an owner account to get started."}
         </p>
 
@@ -100,7 +84,6 @@ export function AuthPanel({
               setMode("login");
               setError("");
               setNotice("");
-              onClearAuthError();
             }}
           >
             Sign in
@@ -114,52 +97,11 @@ export function AuthPanel({
               setMode("register");
               setError("");
               setNotice("");
-              onClearAuthError();
             }}
           >
             Register
           </button>
         </div>
-
-        {mode === "login" && (
-          <fieldset className="role-choice">
-            <legend>Sign in as</legend>
-            {(
-              [
-                ["owner", "Vehicle Owner", "▰"],
-                ["mechanic", "Mechanic", "⚒"],
-                ["admin", "Platform Admin", "◆"],
-              ] as const
-            ).map(([role, label, icon]) => (
-              <button
-                aria-checked={selectedRole === role}
-                className={`role-choice-card ${selectedRole === role ? "selected" : ""}`}
-                key={role}
-                onClick={() => {
-                  setSelectedRole(role);
-                  setError("");
-                  onClearAuthError();
-                }}
-                role="radio"
-                type="button"
-              >
-                <span aria-hidden="true">{icon}</span>
-                {label}
-              </button>
-            ))}
-            {selectedRole === "mechanic" && (
-              <p className="role-choice-hint">
-                Mechanic access must be activated by an administrator and
-                vehicles must be assigned to your account.
-              </p>
-            )}
-            {selectedRole === "admin" && (
-              <p className="role-choice-hint">
-                Platform admin access requires a trusted administrator role.
-              </p>
-            )}
-          </fieldset>
-        )}
 
         <form className="form-stack" onSubmit={submit}>
           {mode === "register" && (
@@ -195,9 +137,9 @@ export function AuthPanel({
               value={password}
             />
           </label>
-          {(error || authError) && (
+          {error && (
             <p className="alert error" role="alert">
-              {error || authError}
+              {error}
             </p>
           )}
           {notice && <p className="alert success" role="status">{notice}</p>}
@@ -205,7 +147,7 @@ export function AuthPanel({
             {busy
               ? "Please wait…"
               : mode === "login"
-                ? `Sign in as ${selectedRole}`
+                ? "Sign in"
                 : "Create account"}
           </button>
         </form>
