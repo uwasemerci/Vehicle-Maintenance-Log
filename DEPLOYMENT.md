@@ -32,10 +32,12 @@ Use the existing Supabase project and database.
    charges. Free services spin down after 15 minutes without traffic; waking
    them can take about a minute. This is suitable for coursework and testing,
    not a production-critical service.
-2. Provide the prompted values for `SUPABASE_URL`, `DB_NAME`, `DB_USER`,
-   `DB_PASSWORD`, and `DB_HOST`. Use the connection values shown in Supabase;
-   the blueprint sets port `5432` and requires TLS (`DB_SSLMODE=require`).
-   Render generates `DJANGO_SECRET_KEY` for the service.
+2. Provide the prompted value for `SUPABASE_URL`. For the database, set
+   `DATABASE_URL` to the Supabase **Direct connection** URI. The URI should
+   look like `postgresql://postgres:[PASSWORD]@db.[PROJECT_REF].supabase.co:5432/postgres`.
+   `DATABASE_URL` takes precedence over the individual `DB_*` variables.
+   The blueprint requires TLS (`DB_SSLMODE=require`) and defaults to port
+   `5432`. Render generates `DJANGO_SECRET_KEY` for the service.
 3. After deployment, check the service health at `/api/` and copy the HTTPS
    service URL. The hostname is added to Django's allowed hosts automatically.
    If using a custom Render domain, configure `ALLOWED_HOSTS` and, for
