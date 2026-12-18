@@ -38,6 +38,10 @@ Use the existing Supabase project and database.
    `DATABASE_URL` takes precedence over the individual `DB_*` variables.
    The blueprint requires TLS (`DB_SSLMODE=require`) and defaults to port
    `5432`. Render generates `DJANGO_SECRET_KEY` for the service.
+   To create a Django admin account on startup, set `CREATE_SUPERUSER=true`
+   and provide `DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_EMAIL`, and
+   `DJANGO_SUPERUSER_PASSWORD`. The startup command runs migrations first.
+   Existing usernames are not replaced or modified.
 3. After deployment, check the service health at `/api/` and copy the HTTPS
    service URL. The hostname is added to Django's allowed hosts automatically.
    If using a custom Render domain, configure `ALLOWED_HOSTS` and, for
