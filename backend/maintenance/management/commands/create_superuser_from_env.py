@@ -14,6 +14,11 @@ class Command(BaseCommand):
             'yes',
             'on',
         ):
+            self.stdout.write(
+                self.style.NOTICE(
+                    'CREATE_SUPERUSER is disabled; skipping superuser creation.'
+                )
+            )
             return
 
         username = os.getenv('DJANGO_SUPERUSER_USERNAME')
