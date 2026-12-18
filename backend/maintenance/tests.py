@@ -170,6 +170,77 @@ class VehicleCrudAPITests(TransactionTestCase):
             self.owner_id,
         )
 
+    def test_editable_user_metadata_cannot_grant_admin_role(self):
+        foreign_vehicle = self.make_vehicle("CRUD-ADMIN-METADATA", owner_id=uuid4())
+        self.client.force_authenticate(
+            user=SupabaseUser(self.owner_id),
+            token={"user_metadata": {"user_role": "admin"}},
+        )
+
+        response = self.client.patch(
+            f"/api/vehicles/{foreign_vehicle.pk}/",
+            {"model": "Not allowed"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 404)
+        foreign_vehicle.refresh_from_db()
+        self.assertEqual(foreign_vehicle.model, "Test vehicle")
+
+    def test_platform_admin_can_manage_invoices_profiles_and_assignments(self):
+        owner = get_user_model().objects.create_user(
+            username="admin-managed-owner",
+            password="test-password",
+        )
+        profile, _ = AccountProfile.objects.get_or_create(user=owner)
+        vehicle = self.make_vehicle("CRUD-ADMIN-RESOURCES", owner_id=uuid4())
+        invoice = Invoice.objects.create(
+            vehicle=vehicle,
+            created_by=owner,
+            description="Admin managed invoice",
+            amount="25.00",
+        )
+        assignment = MechanicVehicleAssignment.objects.create(
+            mechanic_id=uuid4(),
+            vehicle=vehicle,
+        )
+        self.client.force_authenticate(
+            user=SupabaseUser(self.owner_id),
+            token={"app_metadata": {"user_role": "admin"}},
+        )
+
+        invoice_response = self.client.patch(
+            f"/api/invoices/{invoice.pk}/",
+            {"status": Invoice.Status.PAID},
+            format="json",
+        )
+        profile_response = self.client.patch(
+            f"/api/account-profiles/{profile.pk}/",
+            {"owner_id": str(uuid4())},
+            format="json",
+        )
+        assignment_response = self.client.patch(
+            f"/api/assignments/{assignment.pk}/",
+            {"mechanic_id": str(uuid4())},
+            format="json",
+        )
+
+        self.assertEqual(invoice_response.status_code, 200)
+        self.assertEqual(profile_response.status_code, 200)
+        self.assertEqual(assignment_response.status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/invoices/").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get("/api/account-profiles/").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get("/api/assignments/").status_code,
+            200,
+        )
+
     def test_owner_can_retrieve_individual_vehicle(self):
         vehicle = self.make_vehicle("CRUD-GET")
 
@@ -632,6 +703,47 @@ class ServiceAPITests(TransactionTestCase):
 
         self.assertEqual(response.status_code, 404)
 
+    def test_platform_admin_can_access_and_modify_foreign_vehicle_services(self):
+        foreign_vehicle = Vehicle.objects.create(
+            plate="SERVICE-ADMIN",
+            model="Foreign vehicle",
+            owner_id=uuid4(),
+        )
+        self.client.force_authenticate(
+            user=SupabaseUser(self.owner_id),
+            token={"app_metadata": {"user_role": "admin"}},
+        )
+
+        list_response = self.client.get("/api/vehicles/")
+        vehicle_response = self.client.patch(
+            f"/api/vehicles/{foreign_vehicle.pk}/",
+            {"model": "Admin updated"},
+            format="json",
+        )
+        create_response = self.client.post(
+            self.vehicle_services_url(foreign_vehicle),
+            {
+                "service_date": "2025-01-01",
+                "km": 1000,
+                "cost": "50.00",
+            },
+            format="json",
+        )
+        service_id = create_response.data["id"]
+        update_response = self.client.patch(
+            f"/api/services/{service_id}/",
+            {"cost": "75.00"},
+            format="json",
+        )
+        delete_response = self.client.delete(f"/api/services/{service_id}/")
+
+        self.assertEqual(list_response.status_code, 200)
+        self.assertIn(foreign_vehicle.pk, [v["id"] for v in list_response.data])
+        self.assertEqual(vehicle_response.status_code, 200)
+        self.assertEqual(create_response.status_code, 201)
+        self.assertEqual(update_response.status_code, 200)
+        self.assertEqual(delete_response.status_code, 204)
+
     def test_every_service_endpoint_requires_authentication(self):
         service = self.make_service("2025-01-01", 1000)
         anonymous_client = APIClient()
@@ -735,6 +847,47 @@ class AccountPageTests(TransactionTestCase):
         self.assertContains(response, "Nov 1, 2026")
         self.assertNotContains(response, "OTHER-1")
         self.assertNotContains(response, "Other Car")
+
+    def test_platform_admin_can_use_web_surfaces_for_all_records(self):
+        admin = get_user_model().objects.create_superuser(
+            username="platform-admin",
+            password=self.password,
+            email="admin@example.com",
+        )
+        owner = get_user_model().objects.create_user(
+            username="admin-managed-owner",
+            password=self.password,
+        )
+        profile, _ = AccountProfile.objects.get_or_create(user=owner)
+        vehicle = Vehicle.objects.create(
+            plate="ADMIN-WEB",
+            model="Admin managed car",
+            owner_id=profile.owner_id,
+        )
+        self.client.force_login(admin)
+
+        dashboard = self.client.get("/")
+        add_service = self.client.post(
+            "/services/add/",
+            {
+                "vehicle": vehicle.pk,
+                "service_date": "2026-05-01",
+                "km": 12000,
+                "cost": "125.50",
+            },
+        )
+        profile_admin = self.client.get(
+            "/admin/maintenance/accountprofile/"
+        )
+        assignment_admin = self.client.get(
+            "/admin/maintenance/mechanicvehicleassignment/"
+        )
+
+        self.assertContains(dashboard, "ADMIN-WEB")
+        self.assertRedirects(add_service, "/")
+        self.assertTrue(Service.objects.filter(vehicle=vehicle).exists())
+        self.assertEqual(profile_admin.status_code, 200)
+        self.assertEqual(assignment_admin.status_code, 200)
 
     def test_vehicle_creation_assigns_the_logged_in_users_owner_id(self):
         user = get_user_model().objects.create_user(

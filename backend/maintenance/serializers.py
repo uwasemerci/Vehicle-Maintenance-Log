@@ -7,7 +7,13 @@ from django.db.models import Max, Min, Q
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 
-from .models import Vehicle, Service
+from .models import (
+    AccountProfile,
+    Invoice,
+    MechanicVehicleAssignment,
+    Service,
+    Vehicle,
+)
 
 
 class RegistrationSerializer(serializers.ModelSerializer):
@@ -95,7 +101,6 @@ class ServiceSerializer(serializers.ModelSerializer):
         km = attrs.get("km", self.instance.km if self.instance is not None else None)
         if vehicle is None or service_date is None or km is None:
             return attrs
-
         records = Service.objects.filter(vehicle=vehicle)
         if self.instance is None:
             previous_records = records.filter(service_date__lte=service_date)
@@ -124,3 +129,39 @@ class ServiceSerializer(serializers.ModelSerializer):
             )
 
         return attrs
+
+
+class InvoiceSerializer(serializers.ModelSerializer):
+    reference = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = Invoice
+        fields = [
+            "id",
+            "vehicle",
+            "created_by",
+            "description",
+            "amount",
+            "due_date",
+            "status",
+            "issued_at",
+            "paid_at",
+            "reference",
+        ]
+        read_only_fields = ["id", "issued_at", "reference"]
+
+
+class AccountProfileSerializer(serializers.ModelSerializer):
+    owner_id = serializers.UUIDField()
+
+    class Meta:
+        model = AccountProfile
+        fields = ["id", "user", "owner_id"]
+        read_only_fields = ["id"]
+
+
+class MechanicVehicleAssignmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MechanicVehicleAssignment
+        fields = ["id", "mechanic_id", "vehicle", "created_at"]
+        read_only_fields = ["id", "created_at"]

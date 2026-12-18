@@ -43,4 +43,30 @@ urlpatterns = [
         views.VehicleMaintenanceCostView.as_view(),
         name="vehicle-maintenance-costs",
     ),
+    path("invoices/", views.InvoiceListView.as_view(), name="invoice-list"),
+    path(
+        "invoices/<int:pk>/",
+        views.InvoiceDetailView.as_view(),
+        name="invoice-detail-api",
+    ),
+    path(
+        "account-profiles/",
+        views.AccountProfileListView.as_view(),
+        name="account-profile-list",
+    ),
+    path(
+        "account-profiles/<int:pk>/",
+        views.AccountProfileDetailView.as_view(),
+        name="account-profile-detail",
+    ),
+    path(
+        "assignments/",
+        views.AssignmentListView.as_view(),
+        name="assignment-list",
+    ),
+    path(
+        "assignments/<int:pk>/",
+        views.AssignmentDetailView.as_view(),
+        name="assignment-detail",
+    ),
 ]

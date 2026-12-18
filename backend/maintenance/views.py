@@ -27,7 +27,10 @@ from .models import (
     Vehicle,
 )
 from .serializers import (
+    AccountProfileSerializer,
+    InvoiceSerializer,
     LoginSerializer,
+    MechanicVehicleAssignmentSerializer,
     RegistrationSerializer,
     ServiceSerializer,
     VehicleSerializer,
@@ -36,6 +39,7 @@ from .serializers import (
 
 OWNER_ROLE = "owner"
 MECHANIC_ROLE = "mechanic"
+ADMIN_ROLE = "admin"
 
 
 def _supabase_user_role(request):
@@ -45,14 +49,21 @@ def _supabase_user_role(request):
         return None
 
     role = app_metadata.get("user_role", OWNER_ROLE)
-    if role in (OWNER_ROLE, MECHANIC_ROLE):
+    if role in (OWNER_ROLE, MECHANIC_ROLE, ADMIN_ROLE):
         return role
     return None
 
 
 def _require_owner_role(request):
-    if _supabase_user_role(request) != OWNER_ROLE:
-        raise PermissionDenied("Only vehicle owners can perform this action.")
+    if _supabase_user_role(request) not in (OWNER_ROLE, ADMIN_ROLE):
+        raise PermissionDenied(
+            "Only vehicle owners or platform admins can perform this action."
+        )
+
+
+def _require_admin_role(request):
+    if _supabase_user_role(request) != ADMIN_ROLE:
+        raise PermissionDenied("Only platform admins can perform this action.")
 
 
 def _accessible_vehicles(request, for_update=False):
@@ -69,6 +80,8 @@ def _accessible_vehicles(request, for_update=False):
             mechanic_id=request.user.id
         )
         return vehicles.filter(pk__in=assignments.values("vehicle_id"))
+    if role == ADMIN_ROLE:
+        return vehicles
     raise PermissionDenied("A valid application role is required.")
 
 
@@ -83,18 +96,27 @@ def home(request):
     context = {}
     if request.user.is_authenticated:
         profile, _ = AccountProfile.objects.get_or_create(user=request.user)
-        vehicles = Vehicle.objects.filter(
-            owner_id=profile.owner_id
-        ).prefetch_related("services", "invoices").order_by("plate")
-        invoices = Invoice.objects.filter(
-            vehicle__owner_id=profile.owner_id
-        ).select_related("vehicle")
+        if request.user.is_superuser:
+            vehicles = Vehicle.objects.all()
+            invoices = Invoice.objects.all()
+        else:
+            vehicles = Vehicle.objects.filter(owner_id=profile.owner_id)
+            invoices = Invoice.objects.filter(
+                vehicle__owner_id=profile.owner_id
+            )
+        vehicles = vehicles.prefetch_related("services", "invoices").order_by(
+            "plate"
+        )
+        invoices = invoices.select_related("vehicle")
         context.update(
             {
                 "vehicles": vehicles,
                 "invoices": invoices,
                 "vehicle_form": VehicleForm(),
-                "service_form": ServiceForm(owner_id=profile.owner_id),
+                "service_form": ServiceForm(
+                    owner_id=profile.owner_id,
+                    all_vehicles=request.user.is_superuser,
+                ),
             }
         )
     return render(request, "maintenance/home.html", context)
@@ -134,7 +156,11 @@ def add_vehicle(request):
 @require_POST
 def add_service(request):
     profile, _ = AccountProfile.objects.get_or_create(user=request.user)
-    form = ServiceForm(request.POST, owner_id=profile.owner_id)
+    form = ServiceForm(
+        request.POST,
+        owner_id=profile.owner_id,
+        all_vehicles=request.user.is_superuser,
+    )
     if form.is_valid():
         form.save()
         messages.success(request, "Service record added.")
@@ -302,11 +328,7 @@ class VehicleDetailView(APIView):
     # Update vehicle information
     def patch(self, request, pk):
         _require_owner_role(request)
-        vehicle = get_object_or_404(
-            Vehicle,
-            pk=pk,
-            owner_id=request.user.id
-        )
+        vehicle = _accessible_vehicle(request, pk)
 
         serializer = VehicleSerializer(
             vehicle,
@@ -336,11 +358,7 @@ class VehicleDetailView(APIView):
 
     def delete(self, request, pk):
         _require_owner_role(request)
-        vehicle = get_object_or_404(
-            Vehicle,
-            pk=pk,
-            owner_id=request.user.id
-        )
+        vehicle = _accessible_vehicle(request, pk)
 
         try:
             with transaction.atomic():
@@ -513,3 +531,153 @@ class VehicleMaintenanceCostView(APIView):
                 ),
             }
         )
+
+
+class InvoiceListView(APIView):
+    authentication_classes = [SupabaseAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_admin_role(request)
+        serializer = InvoiceSerializer(
+            Invoice.objects.select_related("vehicle", "created_by").all(),
+            many=True,
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        _require_admin_role(request)
+        serializer = InvoiceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class InvoiceDetailView(APIView):
+    authentication_classes = [SupabaseAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self, request, pk):
+        _require_admin_role(request)
+        return get_object_or_404(
+            Invoice.objects.select_related("vehicle", "created_by"),
+            pk=pk,
+        )
+
+    def get(self, request, pk):
+        return Response(InvoiceSerializer(self.get_object(request, pk)).data)
+
+    def patch(self, request, pk):
+        invoice = self.get_object(request, pk)
+        serializer = InvoiceSerializer(invoice, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        self.get_object(request, pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AccountProfileListView(APIView):
+    authentication_classes = [SupabaseAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_admin_role(request)
+        serializer = AccountProfileSerializer(
+            AccountProfile.objects.select_related("user").all(),
+            many=True,
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        _require_admin_role(request)
+        serializer = AccountProfileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class AccountProfileDetailView(APIView):
+    authentication_classes = [SupabaseAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self, request, pk):
+        _require_admin_role(request)
+        return get_object_or_404(
+            AccountProfile.objects.select_related("user"),
+            pk=pk,
+        )
+
+    def get(self, request, pk):
+        return Response(AccountProfileSerializer(self.get_object(request, pk)).data)
+
+    def patch(self, request, pk):
+        profile = self.get_object(request, pk)
+        serializer = AccountProfileSerializer(
+            profile,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        self.get_object(request, pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AssignmentListView(APIView):
+    authentication_classes = [SupabaseAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_admin_role(request)
+        serializer = MechanicVehicleAssignmentSerializer(
+            MechanicVehicleAssignment.objects.select_related("vehicle").all(),
+            many=True,
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        _require_admin_role(request)
+        serializer = MechanicVehicleAssignmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class AssignmentDetailView(APIView):
+    authentication_classes = [SupabaseAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self, request, pk):
+        _require_admin_role(request)
+        return get_object_or_404(
+            MechanicVehicleAssignment.objects.select_related("vehicle"),
+            pk=pk,
+        )
+
+    def get(self, request, pk):
+        return Response(
+            MechanicVehicleAssignmentSerializer(
+                self.get_object(request, pk)
+            ).data
+        )
+
+    def patch(self, request, pk):
+        assignment = self.get_object(request, pk)
+        serializer = MechanicVehicleAssignmentSerializer(
+            assignment,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        self.get_object(request, pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

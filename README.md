@@ -24,6 +24,13 @@ access to their own assignment rows, and assignments must be managed by a
 trusted administrator. The approved table definition is recorded in
 [`backend/sql/001_mechanic_vehicle_assignments.sql`](./backend/sql/001_mechanic_vehicle_assignments.sql).
 
+The trusted `app_metadata.user_role` value `admin` grants platform-admin
+access to all vehicles and service records, plus the invoice, account-profile,
+and assignment API resources. Editable `user_metadata` is never considered
+for this role. On the web, Django superusers can view and manage all records,
+including through the Django admin; existing staff users retain provider
+invoice access.
+
 - `GET` / `POST` `/api/vehicles/{vehicle_id}/services/`
 - `GET` / `PATCH` / `DELETE` `/api/services/{service_id}/`
 - `GET` `/api/vehicles/{vehicle_id}/maintenance-costs/?year={year}`

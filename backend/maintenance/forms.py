@@ -42,11 +42,12 @@ class ServiceForm(forms.ModelForm):
             "service_date": forms.DateInput(attrs={"type": "date"}),
         }
 
-    def __init__(self, *args, owner_id, **kwargs):
+    def __init__(self, *args, owner_id, all_vehicles=False, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["vehicle"].queryset = Vehicle.objects.filter(
+        vehicles = Vehicle.objects.all() if all_vehicles else Vehicle.objects.filter(
             owner_id=owner_id
-        ).order_by("plate")
+        )
+        self.fields["vehicle"].queryset = vehicles.order_by("plate")
 
 
 class InvoiceForm(forms.ModelForm):
