@@ -35,20 +35,19 @@ class HomeRedirectTests(SimpleTestCase):
 
 @override_settings(DEBUG=False, ROOT_URLCONF="maintenance.tests")
 class ProductionErrorLoggingTests(SimpleTestCase):
-    def test_unhandled_api_error_is_logged_but_not_returned_to_client(self):
+    def test_unhandled_api_error_is_logged_and_returned_as_json(self):
         self.client.raise_request_exception = False
 
         with self.assertLogs("django.request", level="ERROR") as captured:
             response = self.client.get("/api/vehicles/")
 
         self.assertEqual(response.status_code, 500)
-        self.assertTrue(any(record.exc_info for record in captured.records))
-        self.assertNotContains(response, "Traceback", status_code=500)
-        self.assertNotContains(
-            response,
-            "test-only server exception",
-            status_code=500,
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(
+            response.json(),
+            {"detail": "Internal server error."},
         )
+        self.assertTrue(any(record.exc_info for record in captured.records))
 
 
 class AuthenticationAPITests(APITestCase):
