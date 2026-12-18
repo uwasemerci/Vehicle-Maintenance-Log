@@ -54,7 +54,9 @@ export default function HomePage() {
         const actualRole = resolveRole(nextSession.user.app_metadata);
         if (
           requestedRole &&
-          (requestedRole === "owner" || requestedRole === "mechanic") &&
+          (requestedRole === "owner" ||
+            requestedRole === "mechanic" ||
+            requestedRole === "admin") &&
           requestedRole !== actualRole
         ) {
           setLoginRoleError(

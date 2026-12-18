@@ -26,10 +26,11 @@ trusted administrator. The approved table definition is recorded in
 
 The trusted `app_metadata.user_role` value `admin` grants platform-admin
 access to all vehicles and service records, plus the invoice, account-profile,
-and assignment API resources. Editable `user_metadata` is never considered
-for this role. On the web, Django superusers can view and manage all records,
-including through the Django admin; existing staff users retain provider
-invoice access.
+and assignment API resources. The frontend recognizes the same trusted admin
+role and shows the platform-admin workspace, including vehicle and service
+management. Editable `user_metadata` is never considered for this role. On the
+web, Django superusers can view and manage all records, including through the
+Django admin; existing staff users retain provider invoice access.
 
 - `GET` / `POST` `/api/vehicles/{vehicle_id}/services/`
 - `GET` / `PATCH` / `DELETE` `/api/services/{service_id}/`

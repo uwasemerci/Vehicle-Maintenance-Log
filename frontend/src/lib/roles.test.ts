@@ -8,8 +8,9 @@ test("users without an app role default to owner", () => {
   assert.equal(resolveRole({}), "owner");
 });
 
-test("only trusted app metadata selects the mechanic role", () => {
+test("only trusted app metadata selects supported roles", () => {
   assert.equal(resolveRole({ user_role: "mechanic" }), "mechanic");
   assert.equal(resolveRole({ user_role: "owner" }), "owner");
-  assert.equal(resolveRole({ user_role: "admin" }), null);
+  assert.equal(resolveRole({ user_role: "admin" }), "admin");
+  assert.equal(resolveRole({ user_role: "unsupported" }), null);
 });

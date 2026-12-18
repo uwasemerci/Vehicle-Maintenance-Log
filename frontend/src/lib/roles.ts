@@ -1,4 +1,4 @@
-export type AppRole = "owner" | "mechanic";
+export type AppRole = "owner" | "mechanic" | "admin";
 
 export function resolveRole(
   appMetadata: Record<string, unknown> | null | undefined,
@@ -7,5 +7,7 @@ export function resolveRole(
   if (role === undefined) {
     return "owner";
   }
-  return role === "owner" || role === "mechanic" ? role : null;
+  return role === "owner" || role === "mechanic" || role === "admin"
+    ? role
+    : null;
 }

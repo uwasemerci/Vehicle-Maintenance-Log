@@ -86,7 +86,7 @@ export function AuthPanel({
         <h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1>
         <p className="muted">
           {mode === "login"
-            ? "Sign in to open your owner garage or assigned mechanic workspace."
+            ? "Sign in to open your owner, mechanic, or platform-admin workspace."
             : "Create an owner account to get started."}
         </p>
 
@@ -128,6 +128,7 @@ export function AuthPanel({
               [
                 ["owner", "Vehicle Owner", "▰"],
                 ["mechanic", "Mechanic", "⚒"],
+                ["admin", "Platform Admin", "◆"],
               ] as const
             ).map(([role, label, icon]) => (
               <button
@@ -150,6 +151,11 @@ export function AuthPanel({
               <p className="role-choice-hint">
                 Mechanic access must be activated by an administrator and
                 vehicles must be assigned to your account.
+              </p>
+            )}
+            {selectedRole === "admin" && (
+              <p className="role-choice-hint">
+                Platform admin access requires a trusted administrator role.
               </p>
             )}
           </fieldset>

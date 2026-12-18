@@ -122,6 +122,8 @@ export function Dashboard({
   userEmail,
 }: DashboardProps) {
   const isOwner = role === "owner";
+  const isAdmin = role === "admin";
+  const canManageVehicles = isOwner || isAdmin;
   const [page, setPage] = useState<DashboardPage>("overview");
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [servicesByVehicle, setServicesByVehicle] = useState<
@@ -298,8 +300,8 @@ export function Dashboard({
 
   async function saveVehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!isOwner) {
-      setError("Only owners can register or edit vehicles.");
+    if (!canManageVehicles) {
+      setError("Only owners and platform admins can register or edit vehicles.");
       return;
     }
     setBusy(true);
@@ -342,7 +344,7 @@ export function Dashboard({
   }
 
   async function deleteVehicle() {
-    if (!isOwner || !selectedVehicle) {
+    if (!canManageVehicles || !selectedVehicle) {
       return;
     }
     if (!window.confirm(`Delete vehicle ${selectedVehicle.plate}?`)) {
@@ -464,8 +466,8 @@ export function Dashboard({
   }
 
   async function deleteService(service: ServiceRecord) {
-    if (!isOwner) {
-      setError("Mechanics cannot delete maintenance records.");
+    if (!canManageVehicles) {
+      setError("Only owners and platform admins can delete maintenance records.");
       return;
     }
     if (!window.confirm("Delete this maintenance record?")) {
@@ -547,7 +549,9 @@ export function Dashboard({
       : page === "vehicles"
         ? isOwner
           ? "My vehicles"
-          : "Assigned vehicles"
+          : isAdmin
+            ? "All vehicles"
+            : "Assigned vehicles"
         : page === "detail"
           ? selectedVehicle?.model ?? "Vehicle details"
           : page === "services"
@@ -557,7 +561,9 @@ export function Dashboard({
     page === "overview"
       ? isOwner
         ? "Welcome back. Here is what is happening across your garage."
-        : "Review assigned vehicles and their latest maintenance."
+        : isAdmin
+          ? "Manage all vehicles and maintenance records across the platform."
+          : "Review assigned vehicles and their latest maintenance."
       : page === "vehicles"
         ? "Search, review and manage vehicle information."
         : page === "detail"
@@ -581,8 +587,24 @@ export function Dashboard({
           {(
             [
               ["overview", "Overview", "▦"],
-              ["vehicles", isOwner ? "My vehicles" : "Assigned vehicles", "▤"],
-              ["services", isOwner ? "Service history" : "Log & review services", "◷"],
+              [
+                "vehicles",
+                isOwner
+                  ? "My vehicles"
+                  : isAdmin
+                    ? "All vehicles"
+                    : "Assigned vehicles",
+                "▤",
+              ],
+              [
+                "services",
+                isOwner
+                  ? "Service history"
+                  : isAdmin
+                    ? "All service history"
+                    : "Log & review services",
+                "◷",
+              ],
               ["analytics", "Cost analytics", "▥"],
             ] as const
           ).map(([id, label, icon]) => (
@@ -603,7 +625,9 @@ export function Dashboard({
             <br />
             {isOwner
               ? "Your garage and service records."
-              : "Only vehicles assigned to you."}
+              : isAdmin
+                ? "All platform vehicles and records."
+                : "Only vehicles assigned to you."}
           </small>
           <button onClick={signOut} type="button">
             ↪ <span>Sign out</span>
@@ -623,7 +647,13 @@ export function Dashboard({
             </span>
             <span className="profile-copy">
               <strong>{userEmail || "Signed-in user"}</strong>
-              <small>{isOwner ? "Vehicle owner" : "Assigned mechanic"}</small>
+              <small>
+                {isOwner
+                  ? "Vehicle owner"
+                  : isAdmin
+                    ? "Platform admin"
+                    : "Assigned mechanic"}
+              </small>
             </span>
           </div>
         </header>
@@ -649,12 +679,18 @@ export function Dashboard({
 
           <div className="dashboard-heading">
             <div>
-              <p className="eyebrow">{role === "owner" ? "OWNER WORKSPACE" : "MECHANIC WORKSPACE"}</p>
+              <p className="eyebrow">
+                {role === "owner"
+                  ? "OWNER WORKSPACE"
+                  : role === "admin"
+                    ? "PLATFORM ADMIN"
+                    : "MECHANIC WORKSPACE"}
+              </p>
               <h1>{pageTitle}</h1>
               <p>{pageDescription}</p>
             </div>
             <div className="dashboard-heading-actions">
-              {isOwner && page === "vehicles" && (
+              {canManageVehicles && page === "vehicles" && (
                 <button className="drive-button primary" onClick={startVehicleCreate} type="button">
                   + Add vehicle
                 </button>
@@ -692,7 +728,13 @@ export function Dashboard({
                   </div>
                   <div className="summary-grid">
                     <MetricCard
-                      label={isOwner ? "Registered vehicles" : "Assigned vehicles"}
+                      label={
+                        isOwner
+                          ? "Registered vehicles"
+                          : isAdmin
+                            ? "Platform vehicles"
+                            : "Assigned vehicles"
+                      }
                       value={number(vehicles.length)}
                       note="Vehicles in your workspace"
                       icon="▰"
@@ -788,7 +830,13 @@ export function Dashboard({
 
                   <section className="drive-panel">
                     <PanelHeading
-                      title={isOwner ? "My vehicles" : "Assigned vehicles"}
+                      title={
+                        isOwner
+                          ? "My vehicles"
+                          : isAdmin
+                            ? "All vehicles"
+                            : "Assigned vehicles"
+                      }
                       subtitle="Vehicle maintenance at a glance"
                       action={
                         <button
@@ -886,9 +934,13 @@ export function Dashboard({
                         services={services}
                         historyLoading={serviceHistoryLoading}
                         onOpen={openVehicle}
-                        emptyTitle={isOwner ? "No vehicles yet" : "No vehicles assigned"}
+                        emptyTitle={
+                          isOwner || isAdmin
+                            ? "No vehicles yet"
+                            : "No vehicles assigned"
+                        }
                         emptyDescription={
-                          isOwner
+                          isOwner || isAdmin
                             ? "Add a vehicle to begin tracking maintenance."
                             : "Ask an administrator to assign vehicles to your account."
                         }
@@ -960,7 +1012,7 @@ export function Dashboard({
                       vehicle={selectedVehicle}
                       services={services}
                       historyLoading={serviceHistoryLoading}
-                      isOwner={isOwner}
+                      isOwner={canManageVehicles}
                       busy={busy}
                       onBack={() => navigate("vehicles")}
                       onEdit={startVehicleEdit}
@@ -1103,7 +1155,7 @@ export function Dashboard({
                       rows={serviceRows}
                       vehicles={vehicles}
                       historyLoading={serviceHistoryLoading}
-                      isOwner={isOwner}
+                      isOwner={canManageVehicles}
                       busy={busy}
                       onEdit={startServiceEdit}
                       onDelete={deleteService}
