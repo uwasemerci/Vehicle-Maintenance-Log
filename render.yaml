@@ -1,11 +1,11 @@
 services:
   - type: web
     name: vehicle-maintenance-api
-    runtime: python
+    runtime: docker
     plan: free
     rootDir: backend
-    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --no-input
-    startCommand: sh start.sh
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     healthCheckPath: /api/
     autoDeploy: true
     envVars:

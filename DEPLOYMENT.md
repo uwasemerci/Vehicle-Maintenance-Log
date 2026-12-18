@@ -32,7 +32,9 @@ Use the existing Supabase project and database.
    charges. Free services spin down after 15 minutes without traffic; waking
    them can take about a minute. This is suitable for coursework and testing,
    not a production-critical service.
-2. Provide the prompted value for `SUPABASE_URL`. For the database, set
+2. Render builds the backend with the Dockerfile in `backend/`. The container
+   runs migrations and the optional superuser bootstrap before Gunicorn starts.
+   Provide the prompted value for `SUPABASE_URL`. For the database, set
    `DATABASE_URL` to the Supabase **Direct connection** URI. The URI should
    look like `postgresql://postgres:[PASSWORD]@db.[PROJECT_REF].supabase.co:5432/postgres`.
    `DATABASE_URL` takes precedence over the individual `DB_*` variables.
