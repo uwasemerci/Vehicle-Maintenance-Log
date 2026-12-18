@@ -2,16 +2,21 @@
 import os
 import jwt
 
+from functools import lru_cache
 from uuid import UUID
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 
 
-SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
-ISSUER = f"{SUPABASE_URL}/auth/v1"
-JWKS_URL = f"{ISSUER}/.well-known/jwks.json"
+@lru_cache(maxsize=1)
+def _get_supabase_configuration():
+    supabase_url = os.getenv("SUPABASE_URL")
+    if not supabase_url:
+        raise AuthenticationFailed("SUPABASE_URL is not configured.")
 
-jwks_client = jwt.PyJWKClient(JWKS_URL)
+    issuer = f"{supabase_url.rstrip('/')}/auth/v1"
+    jwks_url = f"{issuer}/.well-known/jwks.json"
+    return jwt.PyJWKClient(jwks_url), issuer
 
 
 class SupabaseUser:
@@ -38,6 +43,7 @@ class SupabaseAuthentication(BaseAuthentication):
         token = parts[1]
 
         try:
+            jwks_client, issuer = _get_supabase_configuration()
             signing_key = jwks_client.get_signing_key_from_jwt(token)
 
             payload = jwt.decode(
@@ -45,7 +51,7 @@ class SupabaseAuthentication(BaseAuthentication):
                 signing_key.key,
                 algorithms=["ES256"],
                 audience="authenticated",
-                issuer=ISSUER,
+                issuer=issuer,
                 options={
                     "require": ["exp", "sub", "iss", "aud"]
                 },
