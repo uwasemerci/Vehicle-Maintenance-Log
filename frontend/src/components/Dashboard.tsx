@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { AdminPanel } from "@/components/AdminPanel";
 import { backendFetch } from "@/lib/backend";
 import type { AppRole } from "@/lib/roles";
 
@@ -27,7 +28,13 @@ type AnnualCost = {
   total_maintenance_cost: string;
 };
 
-type DashboardPage = "overview" | "vehicles" | "detail" | "services" | "analytics";
+type DashboardPage =
+  | "overview"
+  | "vehicles"
+  | "detail"
+  | "services"
+  | "analytics"
+  | "admin";
 type VehicleEditor = "create" | "edit" | null;
 type DashboardProps = {
   accessToken: string;
@@ -556,7 +563,9 @@ export function Dashboard({
           ? selectedVehicle?.model ?? "Vehicle details"
           : page === "services"
             ? "Maintenance services"
-            : "Cost analytics";
+            : page === "admin"
+              ? "Admin controls"
+              : "Cost analytics";
   const pageDescription =
     page === "overview"
       ? isOwner
@@ -570,7 +579,35 @@ export function Dashboard({
           ? selectedVehicle?.plate ?? "Vehicle details"
           : page === "services"
             ? "Review service records, mileage and upcoming maintenance."
-            : "Explore annual maintenance costs across your vehicles.";
+            : page === "admin"
+              ? "Manage platform invoices, account profiles, and mechanic assignments."
+              : "Explore annual maintenance costs across your vehicles.";
+
+  const navigationItems: Array<[DashboardPage, string, string]> = [
+    ["overview", "Overview", "▦"],
+    [
+      "vehicles",
+      isOwner
+        ? "My vehicles"
+        : isAdmin
+          ? "All vehicles"
+          : "Assigned vehicles",
+      "▤",
+    ],
+    [
+      "services",
+      isOwner
+        ? "Service history"
+        : isAdmin
+          ? "All service history"
+          : "Log & review services",
+      "◷",
+    ],
+    ["analytics", "Cost analytics", "▥"],
+  ];
+  if (isAdmin) {
+    navigationItems.push(["admin", "Admin controls", "◆"]);
+  }
 
   return (
     <div className="dashboard-shell">
@@ -584,30 +621,7 @@ export function Dashboard({
         </div>
         <p className="sidebar-section-label">Workspace</p>
         <nav className="dashboard-nav" aria-label="Main navigation">
-          {(
-            [
-              ["overview", "Overview", "▦"],
-              [
-                "vehicles",
-                isOwner
-                  ? "My vehicles"
-                  : isAdmin
-                    ? "All vehicles"
-                    : "Assigned vehicles",
-                "▤",
-              ],
-              [
-                "services",
-                isOwner
-                  ? "Service history"
-                  : isAdmin
-                    ? "All service history"
-                    : "Log & review services",
-                "◷",
-              ],
-              ["analytics", "Cost analytics", "▥"],
-            ] as const
-          ).map(([id, label, icon]) => (
+          {navigationItems.map(([id, label, icon]) => (
             <button
               className={`dashboard-nav-item ${page === id || (id === "vehicles" && page === "detail") ? "active" : ""}`}
               key={id}
@@ -655,6 +669,14 @@ export function Dashboard({
                     : "Assigned mechanic"}
               </small>
             </span>
+            <button
+              aria-label="Sign out"
+              className="mobile-signout"
+              onClick={() => void signOut()}
+              type="button"
+            >
+              Sign out
+            </button>
           </div>
         </header>
 
@@ -1277,6 +1299,9 @@ export function Dashboard({
                     <CostTable rows={costsByVehicle} />
                   </section>
                 </section>
+              )}
+              {page === "admin" && isAdmin && (
+                <AdminPanel accessToken={accessToken} />
               )}
             </>
           )}

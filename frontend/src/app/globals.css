@@ -1227,6 +1227,10 @@ h3 {
   gap: 10px;
 }
 
+.mobile-signout {
+  display: none;
+}
+
 .role-tag {
   border-radius: 20px;
   padding: 5px 9px;
@@ -2022,6 +2026,19 @@ h3 {
 
   .profile-copy {
     display: none;
+  }
+
+  .mobile-signout {
+    display: inline-flex;
+    min-height: 36px;
+    align-items: center;
+    border: 1px solid #cbd8e3;
+    border-radius: 8px;
+    padding: 7px 10px;
+    background: #fff;
+    color: #a52f36;
+    font-size: 12px;
+    font-weight: 700;
   }
 
   .dashboard-content {
